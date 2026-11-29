@@ -79,7 +79,13 @@ def _get_or_create_synth_plugin(app, track_id_or_name: str, plugin_instance_id: 
 
 @action_registry.register(
     name="novadaw_configure_synth",
-    description="Configure les paramètres généraux ou d'une couche sonore du synthétiseur NovaSynth (presets, volume master, glide, delay avec ping_pong, reverb avec damping/width, ou par couche: waveform, octave, demi-tons, fine_tune, pulse_width, fm_ratio/fm_depth, unison_detune/spread, volume, pan, mute/solo/enabled, sortie stéréo 0-9, ADSR amp et ADSR filtre, filtre multimode cutoff/res/drive, LFO complet).",
+    description=(
+        "Règle NovaSynth, ses presets et ses couches. Pour les effets, envoie un objet effects avec les champs à modifier : "
+        "saturation_enabled, saturation_drive (0 à 24 dB), saturation_mix ; chorus (enabled, rate_hz, depth, mix) ; "
+        "eq (enabled, low_db, mid_db, high_db) ; delay (enabled, time_sec, feedback, ping_pong, mix, "
+        "division: free, 1/2, 1/4, 1/8D, 1/8, 1/8T, 1/16) ; reverb (enabled, room_size, damping, width, mix). "
+        "Les valeurs de mix et de profondeur vont de 0 à 1. Les paramètres delay_* et reverb_* restent disponibles."
+    ),
     tags=["plugins", "synth", "instrument"]
 )
 def configure_synth(
@@ -135,6 +141,7 @@ def configure_synth(
     lfo_target: Optional[str] = None,
     enabled: Optional[bool] = None,
     plugin_instance_id: Optional[str] = None,
+    effects: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     track, synth = _get_or_create_synth_plugin(app, track_id_or_name, plugin_instance_id=plugin_instance_id)
 
@@ -157,31 +164,20 @@ def configure_synth(
     if glide_time is not None:
         synth.glide_time = max(0.0, min(1.0, float(glide_time)))
 
-    # 3. Master Delay
-    if delay_enabled is not None:
-        synth.delay.enabled = bool(delay_enabled)
-    if delay_time is not None:
-        synth.delay.time_sec = max(0.01, min(2.0, float(delay_time)))
-    if delay_feedback is not None:
-        synth.delay.feedback = max(0.0, min(0.95, float(delay_feedback)))
-    if delay_ping_pong is not None:
-        synth.delay.ping_pong = bool(delay_ping_pong)
-    if delay_mix is not None:
-        synth.delay.mix = max(0.0, min(1.0, float(delay_mix)))
+    fx_updates = dict(effects or {})
+    for name, settings in (
+        ("delay", {"enabled": delay_enabled, "time_sec": delay_time, "feedback": delay_feedback,
+                   "ping_pong": delay_ping_pong, "mix": delay_mix}),
+        ("reverb", {"enabled": reverb_enabled, "room_size": reverb_room_size, "damping": reverb_damping,
+                    "width": reverb_width, "mix": reverb_mix}),
+    ):
+        explicit = {key: value for key, value in settings.items() if value is not None}
+        if explicit:
+            fx_updates[name] = {**(fx_updates.get(name) or {}), **explicit}
+    if fx_updates:
+        synth.configure_effects(fx_updates)
 
-    # 4. Master Reverb
-    if reverb_enabled is not None:
-        synth.reverb.enabled = bool(reverb_enabled)
-    if reverb_room_size is not None:
-        synth.reverb.room_size = max(0.0, min(1.0, float(reverb_room_size)))
-    if reverb_damping is not None:
-        synth.reverb.damping = max(0.0, min(1.0, float(reverb_damping)))
-    if reverb_width is not None:
-        synth.reverb.width = max(0.0, min(1.0, float(reverb_width)))
-    if reverb_mix is not None:
-        synth.reverb.mix = max(0.0, min(1.0, float(reverb_mix)))
-
-    # 5. Réglages par Couche Sonore (Layer)
+    # Réglages par couche sonore
     layer_param_values = [
         waveform, octave, semitone, fine_tune, pulse_width, fm_ratio, fm_depth,
         unison_detune, unison_spread, volume, pan, layer_enabled, layer_muted,

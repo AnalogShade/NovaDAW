@@ -530,6 +530,33 @@ class NativePluginDialog(QDialog):
             # pour n'avoir qu'une seule barre de presets claire, propre et officielle au sommet
             if hasattr(self.editor, "preset_container"):
                 self.editor.preset_container.setVisible(False)
+            appearance_button = getattr(self.editor, "appearance_button", None)
+            if appearance_button is not None:
+                bar_layout.setContentsMargins(10, 2, 10, 2)
+                bar_layout.addWidget(appearance_button)
+                appearance_button.setMinimumHeight(29)
+                lbl_badge.setObjectName("synth_brand")
+                for label in (lbl_badge, lbl_cat, lbl_p):
+                    label.setStyleSheet("")
+                lbl_cat.setObjectName("synth_caption")
+                lbl_p.setObjectName("synth_caption")
+                for button, role, icon, label in (
+                    (self.btn_save_preset, "preset-save", "save", "Enregistrer"),
+                    (self.btn_import_preset, "preset-import", "import", "Importer…"),
+                    (self.btn_export_preset, "preset-export", "export", "Exporter…"),
+                    (self.btn_delete_preset, "delete", "delete", ""),
+                ):
+                    button.setProperty("synthArt", role)
+                    button.setProperty("synthGlyph", icon)
+                    button.setText(label)
+                    button.setMinimumHeight(29)
+                self.btn_delete_preset.setAccessibleName("Supprimer le preset")
+                self.btn_delete_preset.setProperty("synthCompact", True)
+                self.btn_delete_preset.setFixedWidth(29)
+                self.combo_presets.setMinimumWidth(195)
+                self.combo_presets.setMaximumWidth(285)
+                self.combo_presets.setMinimumHeight(28)
+                self.editor.set_preset_bar(self.preset_bar)
             p = parent
             while p and not hasattr(p, "_on_track_mixer_changed"):
                 p = p.parent() if hasattr(p, "parent") else None

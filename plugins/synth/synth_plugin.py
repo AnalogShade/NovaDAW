@@ -6,13 +6,14 @@ Caractéristiques :
 - Empilement illimité de couches sonores (Sound Layers) : jusqu'à N couches simultanées par note.
 - Matrice de routage multi-sorties : 10 sorties stéréo indépendantes (Bus 0 à Bus 9 / Out 1 à Out 10).
 - Multi-modulations : Oscillateurs PolyBLEP, FM 2-op, SuperSaw JP-8000, SVF analogique, Double ADSR, LFO flexible.
-- Effets d'espace : Ping-Pong Delay, Reverb Studio, Saturation analogique.
+- Effets de sortie : saturation, chorus, égaliseur, délai ping-pong et réverbération.
 - Contrôlable à 100% par le protocole MCP et entièrement sérialisable dans les sessions .ndaw.
 """
 import ctypes
 import uuid
 import copy
 import threading
+from math import isfinite
 from typing import Dict, Any, Optional, List, Tuple
 import numpy as np
 
@@ -29,6 +30,17 @@ from plugins.synth.synth_dsp import (
     StereoPingPongDelay,
     StereoStudioReverb
 )
+from plugins.synth.synth_fx import (
+    CHORUS_DEFAULTS, DELAY_DIVISIONS, EQ_DEFAULTS, SynthRenderContext, spatial_tail_seconds,
+)
+
+
+def _bounded(value, fallback, minimum, maximum):
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    return min(maximum, max(minimum, value)) if isfinite(value) else fallback
 
 _LFO_WAVE_MAP = {
     "sine": 0,
@@ -224,16 +236,22 @@ class NovaSynthPlugin(BasePlugin):
 
         # Effets d'espace intégrés
         self.delay = StereoPingPongDelay()
+        self.delay_division = "free"
         self.reverb = StereoStudioReverb()
-        self.saturation_drive = 0.0
+        self.saturation_enabled = False
+        self.saturation_drive = 6.0
+        self.saturation_mix = 1.0
+        self.chorus = CHORUS_DEFAULTS.copy()
+        self.eq = EQ_DEFAULTS.copy()
 
         # Verrou de synchronisation DSP pour isoler le thread audio des modifications graphiques
         self._dsp_lock = threading.RLock()
 
         # Filtre interne de secours pour traitement audio entrant
         self._input_svf = ChamberlinSVF()
-        # Filtres continus par voix active pour éliminer tout clic entre blocs
-        self._voice_svfs: Dict[Tuple[int, float, str], ChamberlinSVF] = {}
+        self._voice_svfs: Dict = {}
+        self._render_contexts: Dict[Tuple[Optional[int], Optional[str]], SynthRenderContext] = {}
+        self._input_fx_context: Optional[SynthRenderContext] = None
 
         # Callback pour l'oscilloscope ou analyseur temps réel
         self.live_audio_callback: Optional[Any] = None
@@ -1083,7 +1101,6 @@ class NovaSynthPlugin(BasePlugin):
 
             self.master_volume = float(target.get("master_volume", 1.0))
             self.glide_time = float(target.get("glide_time", 0.0))
-            self.saturation_drive = float(target.get("saturation_drive", 0.0))
 
             del_data = target.get("delay", {})
             self.delay.enabled = bool(del_data.get("enabled", False))
@@ -1098,6 +1115,7 @@ class NovaSynthPlugin(BasePlugin):
             self.reverb.damping = float(rev_data.get("damping", 0.35))
             self.reverb.width = float(rev_data.get("width", 1.0))
             self.reverb.mix = float(rev_data.get("mix", 0.20))
+            self.configure_effects(target, reset_missing=True)
 
             layer_defs = target.get("layers", [])
             if layer_defs:
@@ -1107,8 +1125,56 @@ class NovaSynthPlugin(BasePlugin):
                     l.from_dict(ld)
                     self.layers.append(l)
 
-            self.notify_modified()
-            return True
+            self.reset()
+
+        self.notify_modified()
+        return True
+
+    def configure_effects(self, state: Dict[str, Any], reset_missing: bool = False) -> None:
+        """Apply partial control edits, or load the FX values of a complete preset."""
+        with self._dsp_lock:
+            delay = state.get("delay") or {}
+            division = delay.get("division", "free" if reset_missing else self.delay_division)
+            if isinstance(division, str) and division in DELAY_DIVISIONS:
+                self.delay_division = division
+            for effect, changes, limits in (
+                (self.delay, delay, {"time_sec": (0.01, 2.0), "feedback": (0.0, 0.95), "mix": (0.0, 1.0)}),
+                (self.reverb, state.get("reverb") or {}, {"room_size": (0.0, 1.0), "damping": (0.0, 1.0),
+                                                       "width": (0.0, 1.0), "mix": (0.0, 1.0)}),
+            ):
+                if "enabled" in changes:
+                    effect.enabled = bool(changes["enabled"])
+                for key, (minimum, maximum) in limits.items():
+                    if key in changes:
+                        setattr(effect, key, _bounded(changes[key], getattr(effect, key), minimum, maximum))
+            if "ping_pong" in delay:
+                self.delay.ping_pong = bool(delay["ping_pong"])
+
+            for name, defaults, limits in (
+                ("chorus", CHORUS_DEFAULTS, {"rate_hz": (0.05, 5.0), "depth": (0.0, 1.0), "mix": (0.0, 1.0)}),
+                ("eq", EQ_DEFAULTS, {key: (-12.0, 12.0) for key in ("low_db", "mid_db", "high_db")}),
+            ):
+                current = (defaults if reset_missing else getattr(self, name)).copy()
+                changes = state.get(name) or {}
+                current["enabled"] = bool(changes.get("enabled", current["enabled"]))
+                for key, (minimum, maximum) in limits.items():
+                    current[key] = _bounded(changes.get(key), current[key], minimum, maximum)
+                setattr(self, name, current)
+
+            self.saturation_enabled = bool(state.get("saturation_enabled", False if reset_missing else self.saturation_enabled))
+            drive = 6.0 if reset_missing else self.saturation_drive
+            mix = 1.0 if reset_missing else self.saturation_mix
+            self.saturation_drive = _bounded(state.get("saturation_drive"), drive, 0.0, 24.0)
+            self.saturation_mix = _bounded(state.get("saturation_mix"), mix, 0.0, 1.0)
+
+    def get_release_tail_sec(self, beats_per_sec: float = 2.0) -> float:
+        release = max((layer.release for layer in self.layers), default=0.0)
+        chorus_tail = 0.025 if self.chorus["enabled"] and self.chorus["mix"] > 0 else 0.0
+        return release + chorus_tail + spatial_tail_seconds(self.delay, self.delay_division, self.reverb, beats_per_sec)
+
+    @staticmethod
+    def create_isolated_context(sample_rate: int) -> SynthRenderContext:
+        return SynthRenderContext(sample_rate)
 
     def notify_modified(self) -> None:
         """Notifie le moteur audio global lorsqu'un paramètre ou preset du synthétiseur est modifié."""
@@ -1131,7 +1197,8 @@ class NovaSynthPlugin(BasePlugin):
         beats_per_sec: float,
         frames: int,
         sample_rate: int,
-        bus_index: Optional[int] = None
+        bus_index: Optional[int] = None,
+        stream_id: Optional[str] = None,
     ) -> np.ndarray:
         """
         Rend les notes situées dans la tranche [start_b, end_b).
@@ -1139,6 +1206,16 @@ class NovaSynthPlugin(BasePlugin):
         Si 0 <= bus_index < 10 : retourne spécifiquement la sortie stéréo de ce bus !
         """
         with self._dsp_lock:
+            if bus_index is not None and not 0 <= bus_index < self.NUM_OUTPUT_BUSES:
+                bus_index = None
+            key = (bus_index, stream_id)
+            context = self._render_contexts.get(key)
+            if context is None or context.sample_rate != sample_rate:
+                context = SynthRenderContext(sample_rate)
+                if key == (None, None):
+                    self._voice_svfs.clear()
+                    context.voice_svfs = self._voice_svfs
+                self._render_contexts[key] = context
             return self._render_slice_internal(
                 notes=notes,
                 start_b=start_b,
@@ -1147,10 +1224,8 @@ class NovaSynthPlugin(BasePlugin):
                 frames=frames,
                 sample_rate=sample_rate,
                 bus_index=bus_index,
-                target_delay=self.delay,
-                target_reverb=self.reverb,
-                voice_svf_dict=self._voice_svfs,
-                use_live_state=True
+                context=context,
+                publish_audio=True,
             )
 
     def _render_slice_internal(
@@ -1162,14 +1237,20 @@ class NovaSynthPlugin(BasePlugin):
         frames: int,
         sample_rate: int,
         bus_index: Optional[int] = None,
-        target_delay: Optional[StereoPingPongDelay] = None,
-        target_reverb: Optional[StereoStudioReverb] = None,
-        voice_svf_dict: Optional[Dict] = None,
-        use_live_state: bool = True,
-        clean_stale_voices: bool = False,
+        *,
+        context: SynthRenderContext,
+        publish_audio: bool = False,
+        effect_beats_per_sec: Optional[float] = None,
     ) -> np.ndarray:
-        if not self.enabled or frames <= 0:
+        if frames <= 0:
             return np.zeros((frames, 2), dtype=np.float32)
+        if not self.enabled:
+            if context.end_beat is not None:
+                context.reset()
+            return np.zeros((frames, 2), dtype=np.float32)
+        if context.end_beat is not None and abs(start_b - context.end_beat) > beats_per_sec / sample_rate:
+            context.reset()
+        context.end_beat = end_b
 
         # Déterminer les couches actives
         active_layers = [l for l in self.layers if l.enabled and not l.muted]
@@ -1177,15 +1258,7 @@ class NovaSynthPlugin(BasePlugin):
         if solos:
             active_layers = solos
 
-        if not active_layers or not notes:
-            return np.zeros((frames, 2), dtype=np.float32)
-
-        if target_delay is None:
-            target_delay = self.delay
-        if target_reverb is None:
-            target_reverb = self.reverb
-        if voice_svf_dict is None:
-            voice_svf_dict = self._voice_svfs
+        voice_svf_dict = context.voice_svfs
 
         # Allocation paresseuse des bus de sortie réellement sollicités
         buses: Dict[int, np.ndarray] = {}
@@ -1415,22 +1488,14 @@ class NovaSynthPlugin(BasePlugin):
                 bus_buf[:, 1] += voice_out_r
 
         # Nettoyage automatique des voix éteintes pour libérer la mémoire et éviter tout résidu sonore au redémarrage
-        if (use_live_state or clean_stale_voices) and len(voice_svf_dict) > len(active_keys):
+        if len(voice_svf_dict) > len(active_keys):
             stale_keys = [k for k in list(voice_svf_dict.keys()) if k not in active_keys]
             for sk in stale_keys:
                 voice_svf_dict.pop(sk, None)
 
-        # Multi-Sorties : si un bus précis est demandé
-        if bus_index is not None and 0 <= bus_index < self.NUM_OUTPUT_BUSES:
-            bus_audio = buses.get(bus_index)
-            if bus_audio is None:
-                return np.zeros((frames, 2), dtype=np.float32)
-            if np.max(np.abs(bus_audio)) > 1e-5:
-                if target_delay.enabled:
-                    bus_audio = target_delay.process(bus_audio)
-                if target_reverb.enabled:
-                    bus_audio = target_reverb.process(bus_audio)
-            return (bus_audio * self.master_volume).astype(np.float32)
+        context.has_input = context.has_input or bool(buses)
+        if not context.has_input:
+            return np.zeros((frames, 2), dtype=np.float32)
 
         # Mixeur général : Sommation de tous les bus actifs vers la sortie Principale
         if len(buses) == 1:
@@ -1441,23 +1506,17 @@ class NovaSynthPlugin(BasePlugin):
                 master_mix += b
 
         # Soft limiting & polyphony headroom scaling pour un son riche et propre sans saturation agressive
-        total_active_sources = max(1, len(notes) * len(active_layers))
-        if total_active_sources > 1:
+        total_active_sources = max(1, len(active_candidates) * len(active_layers))
+        if bus_index is None and total_active_sources > 1:
             poly_headroom = 1.0 / np.sqrt(total_active_sources * 0.65)
             master_mix *= min(1.0, poly_headroom)
 
-        # Master FX
-        if target_delay.enabled:
-            master_mix = target_delay.process(master_mix)
-        if target_reverb.enabled:
-            master_mix = target_reverb.process(master_mix)
-
-        # Saturation analogique musicale douce (soft knee)
-        out = master_mix * self.master_volume
-        out = np.tanh(out * 0.90) * 1.05
+        out = context.process(master_mix, self, effect_beats_per_sec or beats_per_sec, slice_start_sec) * self.master_volume
+        if bus_index is None:
+            out = np.tanh(out * 0.90) * 1.05
         out_fp32 = out.astype(np.float32)
 
-        if use_live_state and self.live_audio_callback is not None:
+        if publish_audio and self.live_audio_callback is not None:
             try:
                 self.live_audio_callback(out_fp32)
             except Exception:
@@ -1485,7 +1544,9 @@ class NovaSynthPlugin(BasePlugin):
         duration_sec: float = 0.35,
         sample_rate: Any = 44100,
         velocity: Any = 100,
-        bus_index: Optional[int] = None
+        bus_index: Optional[int] = None,
+        *,
+        bpm: float = 120.0,
     ) -> np.ndarray:
         """Rendu immédiat d'une note (pour Piano Roll ou audition GUI) dans un contexte DSP complètement isolé."""
         # Détection flexible des arguments inversés (velocity vs sample_rate)
@@ -1503,14 +1564,11 @@ class NovaSynthPlugin(BasePlugin):
         velocity = max(1, min(127, int(velocity)))
 
         with self._dsp_lock:
-            # Durée de release et queue de réverbération
-            max_rel = max((getattr(l, "release", 0.35) for l in self.layers), default=0.35)
-            tail_sec = min(0.45, max_rel + (0.25 if (self.reverb.enabled or self.delay.enabled) else 0.10))
+            beats_per_sec = max(20.0, bpm) / 60.0
+            tail_sec = min(4.0, self.get_release_tail_sec(beats_per_sec))
             total_sec = duration_sec + tail_sec
             frames = max(100, int(total_sec * sample_rate))
 
-            bpm = 120.0
-            beats_per_sec = bpm / 60.0
             note_dur_beats = max(0.1, duration_sec * beats_per_sec)
             total_beats = total_sec * beats_per_sec
 
@@ -1521,48 +1579,31 @@ class NovaSynthPlugin(BasePlugin):
                 "velocity": velocity
             })()
 
-            # Créer des instances locales isolées pour éviter toute corruption des états delay/reverb en cours de lecture
-            isolated_delay = StereoPingPongDelay(sample_rate)
-            isolated_delay.enabled = self.delay.enabled
-            isolated_delay.time_sec = self.delay.time_sec
-            isolated_delay.feedback = self.delay.feedback
-            isolated_delay.ping_pong = self.delay.ping_pong
-            isolated_delay.mix = self.delay.mix
-
-            isolated_reverb = StereoStudioReverb(sample_rate)
-            isolated_reverb.enabled = self.reverb.enabled
-            isolated_reverb.room_size = self.reverb.room_size
-            isolated_reverb.damping = self.reverb.damping
-            isolated_reverb.width = self.reverb.width
-            isolated_reverb.mix = self.reverb.mix
-
-            isolated_svfs: Dict = {}
-
-            return self._render_slice_internal(
+            audio = self._render_slice_internal(
                 [dummy_note], 0.0, total_beats, beats_per_sec, frames, sample_rate,
                 bus_index=bus_index,
-                target_delay=isolated_delay,
-                target_reverb=isolated_reverb,
-                voice_svf_dict=isolated_svfs,
-                use_live_state=False
+                context=SynthRenderContext(sample_rate),
             )
+            fade_frames = min(frames, sample_rate // 50)
+            audio[-fade_frames:] *= np.linspace(1.0, 0.0, fade_frames, dtype=np.float32)[:, None]
+            return audio
 
     def process(self, audio: np.ndarray, sample_rate: int) -> np.ndarray:
         """Traitement audio FX si inséré sur une piste audio"""
         if not self.enabled or audio is None or len(audio) == 0:
             return audio
-        out = self._input_svf.process(audio, sample_rate, filter_type="lowpass", cutoff=6000.0)
-        if self.delay.enabled:
-            out = self.delay.process(out)
-        if self.reverb.enabled:
-            out = self.reverb.process(out)
-        return out * self.master_volume
+        with self._dsp_lock:
+            if self._input_fx_context is None or self._input_fx_context.sample_rate != sample_rate:
+                self._input_fx_context = SynthRenderContext(sample_rate)
+            out = self._input_svf.process(audio, sample_rate, filter_type="lowpass", cutoff=6000.0)
+            return self._input_fx_context.process(out, self, 2.0) * self.master_volume
 
     def reset(self) -> None:
-        self.delay.reset()
-        self.reverb.reset()
-        self._input_svf.reset()
-        self._voice_svfs.clear()
+        with self._dsp_lock:
+            self._input_svf.reset()
+            self._input_fx_context = None
+            self._render_contexts.clear()
+            self._voice_svfs.clear()
 
     # -------------------------------------------------------------------------
     # Sérialisation & État
@@ -1572,10 +1613,21 @@ class NovaSynthPlugin(BasePlugin):
             "preset_name": self.preset_name,
             "master_volume": self.master_volume,
             "glide_time": self.glide_time,
+            **self.get_effects_state(),
+            "layers": [l.to_dict() for l in self.layers],
+        }
+
+    def get_effects_state(self) -> Dict[str, Any]:
+        return {
+            "saturation_enabled": self.saturation_enabled,
             "saturation_drive": self.saturation_drive,
+            "saturation_mix": self.saturation_mix,
+            "chorus": self.chorus.copy(),
+            "eq": self.eq.copy(),
             "delay": {
                 "enabled": self.delay.enabled,
                 "time_sec": self.delay.time_sec,
+                "division": self.delay_division,
                 "feedback": self.delay.feedback,
                 "ping_pong": self.delay.ping_pong,
                 "mix": self.delay.mix,
@@ -1587,8 +1639,15 @@ class NovaSynthPlugin(BasePlugin):
                 "width": self.reverb.width,
                 "mix": self.reverb.mix,
             },
-            "layers": [l.to_dict() for l in self.layers]
         }
+
+    def set_parameter(self, name: str, value: Any) -> None:
+        if name == "effects":
+            self.configure_effects(value)
+        elif name in self.get_effects_state():
+            self.configure_effects({name: value})
+        else:
+            super().set_parameter(name, value)
 
     def set_state(self, state: Dict[str, Any]) -> None:
         with self._dsp_lock:
@@ -1597,23 +1656,7 @@ class NovaSynthPlugin(BasePlugin):
             self.preset_name = state.get("preset_name", self.preset_name)
             self.master_volume = float(state.get("master_volume", self.master_volume))
             self.glide_time = float(state.get("glide_time", self.glide_time))
-            self.saturation_drive = float(state.get("saturation_drive", self.saturation_drive))
-
-            del_data = state.get("delay", {})
-            if del_data:
-                self.delay.enabled = bool(del_data.get("enabled", self.delay.enabled))
-                self.delay.time_sec = float(del_data.get("time_sec", self.delay.time_sec))
-                self.delay.feedback = float(del_data.get("feedback", self.delay.feedback))
-                self.delay.ping_pong = bool(del_data.get("ping_pong", self.delay.ping_pong))
-                self.delay.mix = float(del_data.get("mix", self.delay.mix))
-
-            rev_data = state.get("reverb", {})
-            if rev_data:
-                self.reverb.enabled = bool(rev_data.get("enabled", self.reverb.enabled))
-                self.reverb.room_size = float(rev_data.get("room_size", self.reverb.room_size))
-                self.reverb.damping = float(rev_data.get("damping", self.reverb.damping))
-                self.reverb.width = float(rev_data.get("width", self.reverb.width))
-                self.reverb.mix = float(rev_data.get("mix", self.reverb.mix))
+            self.configure_effects(state, reset_missing="layers" in state)
 
             layer_data = state.get("layers", [])
             if layer_data:

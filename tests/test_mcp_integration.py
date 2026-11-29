@@ -248,6 +248,77 @@ class TestMcpIntegration(unittest.TestCase):
         self.assertIn("novadaw_configure_guitar", registered_tools)
         self.assertIn("novadaw_configure_guitar_amp", registered_tools)
 
+    def test_06_novasynth_effects_roundtrip_over_mcp(self):
+        import asyncio
+        import json
+        from unittest.mock import patch
+
+        from mcp.shared.memory import create_connected_server_and_client_session
+        from plugins.synth.synth_plugin import NovaSynthPlugin
+
+        app = MockApp()
+        synth = NovaSynthPlugin()
+        track = Track(name="NovaSynth MCP FX", track_type="midi", plugin_path="novadaw.synth")
+        track.plugins.append(synth)
+        app.project.add_track(track)
+        routed = Track(name="NovaSynth sortie", track_type="midi", synth_route_track_id=track.id, synth_output_bus=0)
+        app.project.add_track(routed)
+        invalidated = []
+        dirty = []
+        app.audio_engine.invalidate_track_cache = lambda track_id, trigger_async: invalidated.append(track_id)
+        app.set_dirty = dirty.append
+
+        async def exercise_tools():
+            async with create_connected_server_and_client_session(mcp) as session:
+                tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+                schema = tools["novadaw_configure_synth"].inputSchema
+                self.assertIn("effects", schema["properties"])
+                self.assertIn("delay_ping_pong", schema["properties"])
+                self.assertNotIn("effects", schema["required"])
+
+                async def call(name, arguments):
+                    result = await session.call_tool(name, arguments)
+                    self.assertFalse(result.isError, result.content)
+                    return json.loads(result.content[0].text)
+
+                effects = {
+                    "saturation_enabled": True, "saturation_drive": 10.0, "saturation_mix": 0.6,
+                    "chorus": {"enabled": True, "rate_hz": 0.7, "depth": 0.6, "mix": 0.4},
+                    "eq": {"enabled": True, "low_db": -3, "mid_db": 2, "high_db": 4},
+                    "delay": {"enabled": True, "division": "1/8D", "time_sec": 0.3,
+                              "feedback": 0.45, "ping_pong": False, "mix": 0.35},
+                    "reverb": {"enabled": True, "room_size": 0.65, "damping": 0.5, "width": 0.8, "mix": 0.2},
+                }
+                configured = await call("novadaw_configure_synth", {
+                    "track_id_or_name": track.id, "effects": effects, "delay_ping_pong": False,
+                })
+                self.assertEqual(configured["status"], "success")
+                expected = configured["state"]
+                self.assertEqual({key: expected[key] for key in effects}, effects)
+
+                updated = await call("novadaw_configure_plugin", {
+                    "track_id": track.id,
+                    "plugin_instance_id": synth.instance_id,
+                    "parameters": {"effects": {"chorus": {"mix": 0.55}}, "delay": {"mix": 0.3}},
+                })
+                self.assertTrue(updated["success"])
+                current = await call("novadaw_get_synth_state", {"track_id_or_name": track.id})
+                self.assertEqual(current["status"], "success")
+                expected["chorus"]["mix"] = 0.55
+                expected["delay"]["mix"] = 0.3
+                self.assertEqual(current["state"], expected)
+
+        with patch("core.mcp.server.ipc_client.send_action",
+                   side_effect=lambda name, params: action_registry.execute(name, app, params)), patch(
+            "ui.plugin_dialogs.sync_open_native_editor",
+        ) as sync_editor:
+            asyncio.run(asyncio.wait_for(exercise_tools(), timeout=15))
+
+        self.assertEqual(set(invalidated), {track.id, routed.id})
+        self.assertEqual(dirty, [True, True])
+        self.assertEqual(sync_editor.call_count, 2)
+        sync_editor.assert_called_with(synth)
+
     def test_07_vocal_glide_mcp_tools(self):
         """Vérifie la configuration et la cristallisation de Nova Vocal Glide via MCP."""
         app = MockApp()

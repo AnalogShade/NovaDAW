@@ -346,19 +346,7 @@ class AudioEngine:
             return
         bpm = max(20.0, project.bpm)
         sample_rate = self.sample_rate
-        max_beat = max(16.0, project.loop_end_beat if project.loop_enabled else 0.0)
-        for track in project.tracks:
-            for clip in track.clips:
-                max_beat = max(max_beat, clip.start_beat + clip.length_beats)
-        end_beat = max_beat + 4.0
-        for track in project.tracks:
-            if track.plugin_path == "novadaw.piano":
-                piano = self.get_native_instrument(track)
-                if piano is not None:
-                    tail_beats = piano.get_release_tail_sec() * bpm / 60.0
-                    for clip in track.clips:
-                        if isinstance(clip, MidiClip):
-                            end_beat = max(end_beat, clip.start_beat + clip.length_beats + tail_beats)
+        end_beat = self._cache_end_beat(project, bpm / 60.0)
         total_frames = max(1024, int(end_beat / (bpm / 60.0) * sample_rate))
         n_pref = min(prefix_frames, total_frames)
 
@@ -1366,8 +1354,7 @@ class AudioEngine:
                         velocity=int(matched_info.get("velocity", 100))
                     ))
 
-    @staticmethod
-    def _compute_native_tail_sec(native_inst: Any, is_drum: bool) -> float:
+    def _compute_native_tail_sec(self, native_inst: Any, is_drum: bool) -> float:
         """Retourne la durée de queue (relâchement + effets intégrés) d'un instrument natif."""
         if is_drum:
             return 3.0
@@ -1375,6 +1362,9 @@ class AudioEngine:
             return 0.20
         if hasattr(native_inst, "get_release_tail_sec"):
             try:
+                if getattr(native_inst, "plugin_type_id", None) == "novadaw.synth":
+                    bpm = max(20.0, self.project.bpm) if self.project else 120.0
+                    return max(0.15, native_inst.get_release_tail_sec(bpm / 60.0))
                 return max(0.15, float(native_inst.get_release_tail_sec()))
             except Exception:
                 pass
@@ -1489,6 +1479,7 @@ class AudioEngine:
                 self._live_native_tail_until.pop(tid, None)
                 self._live_native_tracks.pop(tid, None)
                 self._live_native_contexts.pop(("novadaw.piano", tid), None)
+                self._live_native_contexts.pop(("synth", tid), None)
 
             if not self._live_native_notes and not self._live_native_tail_until:
                 return None
@@ -1555,6 +1546,20 @@ class AudioEngine:
                 note_objs, start_b, 2.0, frames, self.sample_rate, ctx
             ), native_inst
 
+        if ptype == "novadaw.synth":
+            ctx_key = ("synth", tid)
+            owner, context = self._live_native_contexts.get(ctx_key, (None, None))
+            if owner is not native_inst or context.sample_rate != self.sample_rate:
+                context = native_inst.create_isolated_context(self.sample_rate)
+                self._live_native_contexts[ctx_key] = (native_inst, context)
+            bpm = max(20.0, self.project.bpm) if self.project else 120.0
+            with native_inst._dsp_lock:
+                wave = native_inst._render_slice_internal(
+                    note_objs, start_b, end_b, 2.0, frames, self.sample_rate,
+                    bus_index=bus_idx, context=context, publish_audio=True, effect_beats_per_sec=bpm / 60.0,
+                )
+            return wave, native_inst
+
         if use_isolated_ctx:
             if ptype == "novadaw.guitar" and hasattr(native_inst, "create_isolated_context") and hasattr(native_inst, "_render_slice_internal"):
                 ctx_key = ("guitar", tid)
@@ -1578,45 +1583,6 @@ class AudioEngine:
                         sample_rate=self.sample_rate,
                         isolated_ctx=ctx,
                         use_live_state=False,
-                    )
-                return wave, native_inst
-
-            if ptype == "novadaw.synth" and hasattr(native_inst, "_render_slice_internal"):
-                ctx_key = ("synth", tid)
-                ctx = self._live_native_contexts.get(ctx_key)
-                if ctx is None:
-                    from plugins.synth.synth_dsp import StereoPingPongDelay, StereoStudioReverb
-                    ctx = {
-                        "delay": StereoPingPongDelay(self.sample_rate),
-                        "reverb": StereoStudioReverb(self.sample_rate),
-                        "svfs": {},
-                    }
-                    self._live_native_contexts[ctx_key] = ctx
-                d, r = ctx["delay"], ctx["reverb"]
-                d.enabled = native_inst.delay.enabled
-                d.time_sec = native_inst.delay.time_sec
-                d.feedback = native_inst.delay.feedback
-                d.ping_pong = native_inst.delay.ping_pong
-                d.mix = native_inst.delay.mix
-                r.enabled = native_inst.reverb.enabled
-                r.room_size = native_inst.reverb.room_size
-                r.damping = native_inst.reverb.damping
-                r.width = native_inst.reverb.width
-                r.mix = native_inst.reverb.mix
-                with native_inst._dsp_lock:
-                    wave = native_inst._render_slice_internal(
-                        notes=note_objs,
-                        start_b=start_b,
-                        end_b=end_b,
-                        beats_per_sec=2.0,
-                        frames=frames,
-                        sample_rate=self.sample_rate,
-                        bus_index=bus_idx,
-                        target_delay=d,
-                        target_reverb=r,
-                        voice_svf_dict=ctx["svfs"],
-                        use_live_state=False,
-                        clean_stale_voices=True,
                     )
                 return wave, native_inst
 
@@ -2034,11 +2000,18 @@ class AudioEngine:
 
         wave = None
         # 1. Vérifier si la piste est routée vers un instrument natif (Nova Drums VSTi, NovaSynth)
-        native_inst = self.get_native_instrument(track) if track else None
+        target_track = None
+        if track and track.synth_route_track_id and self.project:
+            target_track = self.project.get_track(track.synth_route_track_id)
+        native_inst = self.get_native_instrument(target_track or track)
         if native_inst and hasattr(native_inst, "render_note"):
             try:
                 bus_idx = getattr(track, "synth_output_bus", None) if track else None
-                wave = native_inst.render_note(pitch, duration_sec=duration_sec, sample_rate=self.sample_rate, velocity=velocity, bus_index=bus_idx)
+                tempo = {"bpm": self.project.bpm} if native_inst.plugin_type_id == "novadaw.synth" and self.project else {}
+                wave = native_inst.render_note(
+                    pitch, duration_sec=duration_sec, sample_rate=self.sample_rate, velocity=velocity, bus_index=bus_idx,
+                    **tempo,
+                )
             except TypeError:
                 try:
                     wave = native_inst.render_note(pitch, duration_sec=duration_sec, sample_rate=self.sample_rate, velocity=velocity)
@@ -2856,6 +2829,8 @@ class AudioEngine:
                 getattr(inst, "enabled", True),
                 round(getattr(inst, "master_volume", 1.0), 4),
                 getattr(inst, "preset_name", ""),
+                (inst.saturation_enabled, inst.saturation_drive, inst.saturation_mix),
+                tuple(inst.chorus.items()), tuple(inst.eq.items()), inst.delay_division,
                 (d.enabled, round(d.time_sec, 4), round(d.feedback, 4), bool(getattr(d, "ping_pong", True)), round(d.mix, 4)) if d else None,
                 (r.enabled, round(r.room_size, 4), round(r.damping, 4), round(getattr(r, "width", 1.0), 4), round(r.mix, 4)) if r else None,
                 tuple(
@@ -3096,10 +3071,29 @@ class AudioEngine:
             return 0.0
         if native_inst is not None and hasattr(native_inst, "get_release_tail_sec"):
             try:
+                if getattr(native_inst, "plugin_type_id", None) == "novadaw.synth":
+                    return max(default_beats, native_inst.get_release_tail_sec(beats_per_sec) * beats_per_sec)
                 return max(default_beats, float(native_inst.get_release_tail_sec()) * max(0.2, float(beats_per_sec)))
             except Exception:
                 pass
         return default_beats
+
+    def _cache_end_beat(self, project: Project, beats_per_sec: float) -> float:
+        clip_end = max(16.0, project.loop_end_beat if project.loop_enabled else 0.0)
+        tail_end = 0.0
+        for track in project.tracks:
+            target = project.get_track(track.synth_route_track_id) if track.synth_route_track_id else None
+            instrument = self.get_native_instrument(target or track) if track.track_type == "midi" else None
+            tail = 0.0
+            if getattr(instrument, "plugin_type_id", None) in ("novadaw.synth", "novadaw.piano"):
+                tail = self._compute_native_release_tail_beats(instrument, False, beats_per_sec, 0.0)
+            for clip in track.clips:
+                end = clip.start_beat + clip.length_beats
+                clip_end = max(clip_end, end)
+                if tail and isinstance(clip, MidiClip):
+                    note_end = max((note.start_beat + note.duration for note in clip.notes), default=0.0)
+                    tail_end = max(tail_end, max(end, clip.start_beat + note_end) + tail)
+        return max(clip_end + 4.0, tail_end)
 
     def _render_track_offline(self, track: Track, bpm: float, sample_rate: int, end_beat: float, progress_callback: Optional[Callable[[float], None]] = None) -> Optional[np.ndarray]:
         """Synchronous compatibility entry point; the worker consumes the same blocks."""
@@ -3152,9 +3146,7 @@ class AudioEngine:
                     all_midi_notes.sort(key=lambda n: n.start_beat)
 
                 # Préserver les états de lecture temps réel pendant le pré-rendu.
-                iso_delay = None
-                iso_reverb = None
-                iso_svfs = None
+                iso_synth_ctx = None
                 iso_guitar_ctx = None
                 iso_piano_ctx = None
                 if getattr(native_inst, "plugin_type_id", None) == "novadaw.piano":
@@ -3164,26 +3156,8 @@ class AudioEngine:
                         iso_guitar_ctx = native_inst.create_isolated_context(sample_rate)
                     except Exception:
                         iso_guitar_ctx = None
-                elif getattr(native_inst, "plugin_type_id", None) == "novadaw.synth" and hasattr(native_inst, "_render_slice_internal"):
-                    try:
-                        from plugins.synth.synth_dsp import StereoPingPongDelay, StereoStudioReverb
-                        iso_delay = StereoPingPongDelay(sample_rate=sample_rate)
-                        if hasattr(native_inst, "delay"):
-                            iso_delay.enabled = native_inst.delay.enabled
-                            iso_delay.time_sec = native_inst.delay.time_sec
-                            iso_delay.feedback = native_inst.delay.feedback
-                            iso_delay.ping_pong = native_inst.delay.ping_pong
-                            iso_delay.mix = native_inst.delay.mix
-                        iso_reverb = StereoStudioReverb(sample_rate=sample_rate)
-                        if hasattr(native_inst, "reverb"):
-                            iso_reverb.enabled = native_inst.reverb.enabled
-                            iso_reverb.room_size = native_inst.reverb.room_size
-                            iso_reverb.damping = native_inst.reverb.damping
-                            iso_reverb.width = native_inst.reverb.width
-                            iso_reverb.mix = native_inst.reverb.mix
-                        iso_svfs = {}
-                    except Exception:
-                        iso_delay = None
+                elif getattr(native_inst, "plugin_type_id", None) == "novadaw.synth":
+                    iso_synth_ctx = native_inst.create_isolated_context(sample_rate)
 
                 # Small blocks retain DSP history and let other tracks prepare their start.
                 chunk_frames = 4096
@@ -3234,14 +3208,10 @@ class AudioEngine:
                                     isolated_ctx=iso_guitar_ctx,
                                     use_live_state=False
                                 )
-                            elif iso_delay is not None:
+                            elif iso_synth_ctx is not None:
                                 rendered = native_inst._render_slice_internal(
                                     chunk_notes, sb, eb, beats_per_sec, n, sample_rate,
-                                    bus_index=bus_idx,
-                                    target_delay=iso_delay,
-                                    target_reverb=iso_reverb,
-                                    voice_svf_dict=iso_svfs,
-                                    use_live_state=False
+                                    bus_index=bus_idx, context=iso_synth_ctx,
                                 )
                             elif bus_idx is not None:
                                 try:
@@ -3519,9 +3489,7 @@ class AudioEngine:
                     iso_piano_ctx = None
                     iso_piano_state = None
                     iso_guitar_ctx = None
-                    iso_delay = None
-                    iso_reverb = None
-                    iso_svfs = None
+                    iso_synth_ctx = None
                     if ptype == "novadaw.piano":
                         iso_piano_ctx = native_inst.create_isolated_context(sample_rate)
                         iso_piano_state = native_inst.get_state()
@@ -3530,29 +3498,15 @@ class AudioEngine:
                             iso_guitar_ctx = native_inst.create_isolated_context(sample_rate)
                         except Exception:
                             iso_guitar_ctx = None
-                    elif ptype == "novadaw.synth" and hasattr(native_inst, "_render_slice_internal"):
-                        try:
-                            from plugins.synth.synth_dsp import StereoPingPongDelay, StereoStudioReverb
-                            iso_delay = StereoPingPongDelay(sample_rate=sample_rate)
-                            if hasattr(native_inst, "delay"):
-                                iso_delay.enabled = native_inst.delay.enabled
-                                iso_delay.time_sec = native_inst.delay.time_sec
-                                iso_delay.feedback = native_inst.delay.feedback
-                                iso_delay.ping_pong = native_inst.delay.ping_pong
-                                iso_delay.mix = native_inst.delay.mix
-                            iso_reverb = StereoStudioReverb(sample_rate=sample_rate)
-                            if hasattr(native_inst, "reverb"):
-                                iso_reverb.enabled = native_inst.reverb.enabled
-                                iso_reverb.room_size = native_inst.reverb.room_size
-                                iso_reverb.damping = native_inst.reverb.damping
-                                iso_reverb.width = native_inst.reverb.width
-                                iso_reverb.mix = native_inst.reverb.mix
-                            iso_svfs = {}
-                        except Exception:
-                            iso_delay = None
+                    elif ptype == "novadaw.synth":
+                        iso_synth_ctx = native_inst.create_isolated_context(sample_rate)
 
                     scan_start = 0
                     f_idx = start_f
+                    if iso_synth_ctx is not None and start_f > 0:
+                        # Warm the effect history before the first frame published near a seek.
+                        history = int(np.ceil(release_tail_beats / beats_per_sec * sample_rate))
+                        f_idx = max(0, start_f - history)
                     chunk_idx = 0
                     bulk_step = 8192
                     while f_idx < end_f:
@@ -3590,7 +3544,7 @@ class AudioEngine:
                             if next_f > f_idx + n:
                                 f_idx = min(end_f, next_f)
                                 chunk_idx += 1
-                                if on_chunk_ready is not None:
+                                if on_chunk_ready is not None and f_idx > start_f:
                                     on_chunk_ready(f_idx)
                                 continue
 
@@ -3605,14 +3559,10 @@ class AudioEngine:
                                     isolated_ctx=iso_guitar_ctx,
                                     use_live_state=False,
                                 )
-                            elif iso_delay is not None:
+                            elif iso_synth_ctx is not None:
                                 rendered = native_inst._render_slice_internal(
                                     chunk_notes, sb, eb, beats_per_sec, n, sample_rate,
-                                    bus_index=bus_idx,
-                                    target_delay=iso_delay,
-                                    target_reverb=iso_reverb,
-                                    voice_svf_dict=iso_svfs,
-                                    use_live_state=False,
+                                    bus_index=bus_idx, context=iso_synth_ctx,
                                 )
                             elif bus_idx is not None:
                                 try:
@@ -3628,11 +3578,13 @@ class AudioEngine:
                                     chunk_notes, sb, eb, beats_per_sec, n, sample_rate
                                 )
                             if rendered is not None and len(rendered) > 0:
-                                dry_buf[f_idx:f_idx + n] = rendered[:n]
+                                first = max(start_f, f_idx)
+                                if first < f_idx + n:
+                                    dry_buf[first:f_idx + n] = rendered[first - f_idx:n]
 
                         f_idx += n
                         chunk_idx += 1
-                        if on_chunk_ready is not None:
+                        if on_chunk_ready is not None and f_idx > start_f:
                             on_chunk_ready(f_idx)
 
             elif not snapshot.plugin_path:
@@ -3984,19 +3936,7 @@ class AudioEngine:
             generation = self._cache_generation
             bpm = max(20.0, project.bpm)
             sample_rate = self.sample_rate
-            max_beat = max(16.0, project.loop_end_beat if project.loop_enabled else 0.0)
-            for track in project.tracks:
-                for clip in track.clips:
-                    max_beat = max(max_beat, clip.start_beat + clip.length_beats)
-            end_beat = max_beat + 4.0
-            for track in project.tracks:
-                if track.plugin_path == "novadaw.piano":
-                    piano = self.get_native_instrument(track)
-                    if piano is not None:
-                        tail_beats = piano.get_release_tail_sec() * bpm / 60.0
-                        for clip in track.clips:
-                            if isinstance(clip, MidiClip):
-                                end_beat = max(end_beat, clip.start_beat + clip.length_beats + tail_beats)
+            end_beat = self._cache_end_beat(project, bpm / 60.0)
             total_frames = max(1024, int(end_beat / (bpm / 60.0) * sample_rate))
 
             # Chemin de compatibilité exacte lorsque _iter_track_offline est monkeypatché dans les tests unitaires
@@ -4466,7 +4406,12 @@ class AudioEngine:
                                 ))
                     try:
                         bus_idx = getattr(track, "synth_output_bus", None)
-                        if bus_idx is not None:
+                        if getattr(native_inst, "plugin_type_id", None) == "novadaw.synth":
+                            native_out = native_inst.render_slice(
+                                clip_notes, start_b, end_b, beats_per_sec, frames, self.sample_rate,
+                                bus_index=bus_idx, stream_id=track.id,
+                            )
+                        elif bus_idx is not None:
                             try:
                                 native_out = native_inst.render_slice(
                                     clip_notes, start_b, end_b, beats_per_sec, frames, self.sample_rate, bus_index=bus_idx

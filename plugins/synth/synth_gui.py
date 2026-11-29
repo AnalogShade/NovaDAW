@@ -1,8 +1,8 @@
 """
-plugins/synth/synth_gui.py - Interface graphique moderne, séduisante et cyberpunk pour NovaSynth.
+plugins/synth/synth_gui.py - Éditeur graphique de NovaSynth.
 
 Caractéristiques visuelles :
-- Motifs de background futuristes haute-technologie (grille hexagonale isométrique, circuits néon et nodes luminescents).
+- Habillages Noyer et Aluminium avec potentiomètres et clavier d'écoute.
 - Oscilloscope temps réel avec analyseur spectral réactif.
 - Visualisateur interactif de courbe d'enveloppe ADSR (Attack, Decay, Sustain, Release).
 - Visualisateur de courbe de réponse en fréquence de filtre (Bode plot).
@@ -16,19 +16,21 @@ from typing import Optional, List, Dict, Any
 import numpy as np
 
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
-    QPushButton, QSlider, QComboBox, QFrame, QSizePolicy,
-    QGroupBox, QCheckBox, QScrollArea, QStackedLayout, QLineEdit,
+    QWidget, QVBoxLayout, QHBoxLayout, QLabel,
+    QPushButton, QComboBox, QFrame, QSizePolicy,
+    QGroupBox, QScrollArea, QTabWidget,
     QInputDialog, QMessageBox, QMenu
 )
-from PySide6.QtCore import Qt, QTimer, QRectF, QPointF, Signal
+from PySide6.QtCore import Qt, QSignalBlocker, QTimer, QRectF, QPointF, Signal
 from PySide6.QtGui import (
     QPainter, QColor, QPen, QBrush, QFont, QLinearGradient,
-    QRadialGradient, QPainterPath, QPolygonF
+    QPainterPath
 )
 
 from plugins.synth.synth_plugin import NovaSynthPlugin, SynthLayer
 from plugins.synth.synth_dsp import pitch_to_freq, generate_oscillator
+from plugins.synth.synth_fx_gui import SynthEffectsPanel
+from plugins.synth.synth_skin import SKINS, SKIN_SETTING, SynthFaceplate, SynthKnob, skin_settings
 
 
 # Définition universelle des formes d'onde supportées par NovaSynth
@@ -131,91 +133,6 @@ class LowLatencySynthAudition:
             self._voices = surviving
             # Soft limiting
             np.clip(outdata, -1.0, 1.0, out=outdata)
-
-
-class CyberBackgroundWidget(QWidget):
-    """
-    Fond visuel haut de gamme orné d'une grille hexagonale vectorielle,
-    de pistes de circuit imprimé et d'éclats néon cybernétiques.
-    """
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAttribute(Qt.WA_StyledBackground, False)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-
-        w = self.width()
-        h = self.height()
-
-        # 1. Dégradé sombre d'ambiance
-        grad = QLinearGradient(0, 0, w, h)
-        grad.setColorAt(0.0, QColor("#080a12"))
-        grad.setColorAt(0.5, QColor("#0d111e"))
-        grad.setColorAt(1.0, QColor("#12172a"))
-        painter.fillRect(0, 0, w, h, grad)
-
-        # 2. Motif géométrique hexagonal cybernétique
-        hex_size = 32.0
-        h_spacing = hex_size * 1.732
-        v_spacing = hex_size * 1.5
-
-        pen_grid = QPen(QColor(0, 240, 255, 14))
-        pen_grid.setWidthF(0.8)
-        painter.setPen(pen_grid)
-        painter.setBrush(Qt.NoBrush)
-
-        cols = int(w / h_spacing) + 2
-        rows = int(h / v_spacing) + 2
-
-        for r in range(rows):
-            y_c = r * v_spacing
-            x_offset = (h_spacing * 0.5) if (r % 2 == 1) else 0.0
-            for c in range(cols):
-                x_c = c * h_spacing + x_offset
-                path = QPainterPath()
-                for i in range(6):
-                    angle = math.radians(60 * i + 30)
-                    px = x_c + hex_size * 0.5 * math.cos(angle)
-                    py = y_c + hex_size * 0.5 * math.sin(angle)
-                    if i == 0:
-                        path.moveTo(px, py)
-                    else:
-                        path.lineTo(px, py)
-                path.closeSubpath()
-                painter.drawPath(path)
-
-        # 3. Tracés de circuits néon stylisés
-        pen_circuit = QPen(QColor(255, 0, 127, 22))
-        pen_circuit.setWidthF(1.2)
-        painter.setPen(pen_circuit)
-
-        # Circuit 1
-        c_path1 = QPainterPath()
-        c_path1.moveTo(0, 60)
-        c_path1.lineTo(120, 60)
-        c_path1.lineTo(180, 120)
-        c_path1.lineTo(350, 120)
-        painter.drawPath(c_path1)
-        painter.setBrush(QBrush(QColor(0, 240, 255, 60)))
-        painter.drawEllipse(QPointF(350, 120), 3.0, 3.0)
-
-        # Circuit 2
-        c_path2 = QPainterPath()
-        c_path2.moveTo(w, 80)
-        c_path2.lineTo(w - 140, 80)
-        c_path2.lineTo(w - 200, 140)
-        c_path2.lineTo(w - 400, 140)
-        painter.drawPath(c_path2)
-        painter.drawEllipse(QPointF(w - 400, 140), 3.0, 3.0)
-
-        # 4. Vignettage sombre sur les bords pour accentuer la profondeur
-        vignette = QRadialGradient(w * 0.5, h * 0.5, max(w, h) * 0.7)
-        vignette.setColorAt(0.0, QColor(0, 0, 0, 0))
-        vignette.setColorAt(0.7, QColor(0, 0, 0, 40))
-        vignette.setColorAt(1.0, QColor(0, 0, 0, 160))
-        painter.fillRect(0, 0, w, h, vignette)
 
 
 class CyberOscilloscope(QWidget):
@@ -350,8 +267,9 @@ class InteractiveADSRWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(105)
+        self.setMinimumHeight(105)
         self.setMinimumWidth(220)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         self.attack = 0.010
         self.decay = 0.250
         self.sustain = 0.70
@@ -513,11 +431,11 @@ class InteractiveADSRWidget(QWidget):
 
         painter.setFont(QFont("Segoe UI", 7, QFont.Bold))
         painter.setPen(QColor("#94a3b8"))
-        painter.drawText(pad_x, pad_y - 2, "ENVELOPPE ADSR (2D INTERACTIF)")
+        painter.drawText(pad_x, pad_y - 2, "ADSR")
 
         painter.setPen(QColor("#38bdf8"))
-        vals_txt = f"A:{int(self.attack * 1000)}ms | D:{int(self.decay * 1000)}ms | S:{int(self.sustain * 100)}% | R:{int(self.release * 1000)}ms"
-        painter.drawText(w - pad_x - 170, pad_y - 2, vals_txt)
+        vals_txt = f"{int(self.attack * 1000)} ms / {int(self.decay * 1000)} ms / {int(self.sustain * 100)} % / {int(self.release * 1000)} ms"
+        painter.drawText(QRectF(pad_x, 0, draw_w, pad_y), Qt.AlignRight | Qt.AlignVCenter, vals_txt)
 
 
 class FilterCurveWidget(QWidget):
@@ -529,8 +447,9 @@ class FilterCurveWidget(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(105)
+        self.setMinimumHeight(105)
         self.setMinimumWidth(220)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         self.filter_type = "lowpass"
         self.cutoff = 3500.0
         self.resonance = 1.2
@@ -689,10 +608,11 @@ class FilterCurveWidget(QWidget):
 
         painter.setFont(QFont("Segoe UI", 7, QFont.Bold))
         painter.setPen(QColor("#94a3b8"))
-        painter.drawText(pad_x, pad_y - 2, f"FILTRE {ftype.upper()} (2D INTERACTIF)")
+        painter.drawText(pad_x, pad_y - 2, "FILTRE")
 
         painter.setPen(QColor("#f43f5e"))
-        painter.drawText(w - pad_x - 140, pad_y - 2, f"{int(self.cutoff)} Hz | Q: {self.resonance:.2f}")
+        painter.drawText(QRectF(pad_x, 0, draw_w, pad_y), Qt.AlignRight | Qt.AlignVCenter,
+                         f"{int(self.cutoff)} Hz / Q {self.resonance:.2f}")
 
 
 class LayerCardWidget(QFrame):
@@ -708,15 +628,16 @@ class LayerCardWidget(QFrame):
         self.on_wave_change = on_wave_change
         self.is_selected = False
 
-        self.setFixedHeight(48)
+        self.setObjectName("synth_layer_card")
+        self.setFixedHeight(45)
         self.setCursor(Qt.PointingHandCursor)
         self._init_ui()
         self.update_style()
 
     def _init_ui(self):
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 4, 8, 4)
-        layout.setSpacing(6)
+        layout.setContentsMargins(6, 3, 6, 3)
+        layout.setSpacing(4)
 
         # Pastille couleur
         self.lbl_color = QLabel("●")
@@ -725,34 +646,16 @@ class LayerCardWidget(QFrame):
 
         # Nom de la couche
         self.lbl_info = QLabel(self.layer.name)
-        self.lbl_info.setStyleSheet("color: #f1f5f9; font-weight: bold; font-size: 11px;")
+        self.lbl_info.setObjectName("synth_readout")
+        self.lbl_info.setToolTip(self.layer.name)
+        self.lbl_info.setWordWrap(True)
+        self.lbl_info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         layout.addWidget(self.lbl_info, stretch=1)
 
         # Sélecteur interactif de forme d'onde directement sur la couche
         self.combo_wave = QComboBox()
-        self.combo_wave.setFixedSize(86, 22)
-        self.combo_wave.setStyleSheet("""
-            QComboBox {
-                background: #1a2238;
-                color: #38bdf8;
-                border: 1px solid #0284c7;
-                border-radius: 3px;
-                padding: 1px 4px;
-                font-size: 10px;
-                font-weight: bold;
-            }
-            QComboBox:hover {
-                border-color: #00f0ff;
-                background-color: #1e2942;
-            }
-            QComboBox::drop-down { border: none; width: 10px; }
-            QComboBox QAbstractItemView {
-                background: #0f172a;
-                color: #e2e8f0;
-                selection-background-color: #0284c7;
-                selection-color: #ffffff;
-            }
-        """)
+        self.combo_wave.setProperty("synthCompact", True)
+        self.combo_wave.setFixedSize(83, 25)
         for wave_id, wave_name, wave_icon in WAVEFORM_ITEMS_SHORT:
             self.combo_wave.addItem(f"{wave_icon} {wave_name}", userData=wave_id)
 
@@ -763,24 +666,9 @@ class LayerCardWidget(QFrame):
 
         # Sélecteur de Sortie Stéréo (OUT 1 à OUT 10)
         self.combo_bus = QComboBox()
-        self.combo_bus.setFixedSize(68, 22)
-        self.combo_bus.setStyleSheet("""
-            QComboBox {
-                background: #0284c7;
-                color: #ffffff;
-                border: 1px solid #0369a1;
-                border-radius: 3px;
-                padding: 1px 4px;
-                font-size: 9px;
-                font-weight: bold;
-            }
-            QComboBox::drop-down { border: none; width: 12px; }
-            QComboBox QAbstractItemView {
-                background: #0f172a;
-                color: #e2e8f0;
-                selection-background-color: #0284c7;
-            }
-        """)
+        self.combo_bus.setProperty("synthCompact", True)
+        self.combo_bus.setProperty("synthArt", "route")
+        self.combo_bus.setFixedSize(65, 25)
         for b_i in range(10):
             self.combo_bus.addItem(f"OUT {b_i + 1}", userData=b_i)
         self.combo_bus.setCurrentIndex(self.layer.output_bus)
@@ -790,7 +678,9 @@ class LayerCardWidget(QFrame):
 
         # Bouton Mute
         self.btn_m = QPushButton("M")
-        self.btn_m.setFixedSize(22, 22)
+        self.btn_m.setProperty("synthArt", "mute")
+        self.btn_m.setProperty("synthCompact", True)
+        self.btn_m.setFixedSize(23, 24)
         self.btn_m.setCheckable(True)
         self.btn_m.setChecked(self.layer.muted)
         self.btn_m.setToolTip("MUTE : Couper temporairement le son de cette couche")
@@ -799,7 +689,9 @@ class LayerCardWidget(QFrame):
 
         # Bouton Solo
         self.btn_s = QPushButton("S")
-        self.btn_s.setFixedSize(22, 22)
+        self.btn_s.setProperty("synthArt", "solo")
+        self.btn_s.setProperty("synthCompact", True)
+        self.btn_s.setFixedSize(23, 24)
         self.btn_s.setCheckable(True)
         self.btn_s.setChecked(self.layer.soloed)
         self.btn_s.setToolTip("SOLO : Écouter exclusivement cette couche sonore")
@@ -807,22 +699,12 @@ class LayerCardWidget(QFrame):
         layout.addWidget(self.btn_s)
 
         # Bouton Supprimer
-        self.btn_del = QPushButton("🗑")
-        self.btn_del.setFixedSize(22, 22)
+        self.btn_del = QPushButton("×")
+        self.btn_del.setObjectName("synth_delete_layer")
+        self.btn_del.setProperty("synthArt", "delete")
+        self.btn_del.setProperty("synthCompact", True)
+        self.btn_del.setFixedSize(23, 24)
         self.btn_del.setToolTip("SUPPRIMER : Retirer cette couche de l'empilement (Sound Stacking)")
-        self.btn_del.setStyleSheet("""
-            QPushButton {
-                background: #2a1520;
-                color: #ef4444;
-                border: 1px solid #7f1d1d;
-                border-radius: 3px;
-                font-size: 11px;
-            }
-            QPushButton:hover {
-                background: #dc2626;
-                color: #ffffff;
-            }
-        """)
         self.btn_del.clicked.connect(lambda: self.on_delete(self.layer))
         layout.addWidget(self.btn_del)
 
@@ -856,27 +738,11 @@ class LayerCardWidget(QFrame):
         self.update_style()
 
     def update_style(self):
-        border_col = self.layer.color if self.is_selected else "#222738"
-        bg_col = "#1b2238" if self.is_selected else "#111625"
-        self.setStyleSheet(f"""
-            LayerCardWidget {{
-                background-color: {bg_col};
-                border: 1px solid {border_col};
-                border-radius: 6px;
-            }}
-            QPushButton {{
-                background: #232a3f;
-                color: #94a3b8;
-                border: 1px solid #334155;
-                border-radius: 3px;
-                font-size: 10px;
-                font-weight: bold;
-            }}
-            QPushButton:checked {{
-                background: #f59e0b;
-                color: #000000;
-            }}
-        """)
+        if self.property("selected") != self.is_selected:
+            self.setProperty("selected", self.is_selected)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.update()
         self._sync_combo_wave()
         self.combo_bus.blockSignals(True)
         self.combo_bus.setCurrentIndex(self.layer.output_bus)
@@ -887,119 +753,101 @@ class LayerCardWidget(QFrame):
 
 
 class MiniAuditionKeyboard(QWidget):
-    """Clavier visuel interactif au bas de la fenêtre pour tester les sons instantanément"""
+    """Touches d'écoute dont les images et les zones de jeu partagent la même géométrie."""
     def __init__(self, on_note_trigger, parent=None):
         super().__init__(parent)
         self.on_note_trigger = on_note_trigger
-        self.setFixedHeight(50)
+        self.setFixedHeight(74)
         self.setMinimumWidth(380)
+        self.set_skin(SKINS["walnut"])
 
         # Notes de C3 (48) à B4 (71) -> 24 touches
         self.base_pitch = 48
         self.num_keys = 24
         self.active_pitch: Optional[int] = None
 
+    def set_skin(self, skin):
+        self.skin = skin
+        self.white_cap = skin.pixmap("key-white")
+        self.black_cap = skin.pixmap("key-black")
+        self.update()
+
+    def _key_rects(self):
+        black_steps = (1, 3, 6, 8, 10)
+        white_count = sum(i % 12 not in black_steps for i in range(self.num_keys))
+        width = self.width() / max(1, white_count)
+        height = self.height()
+        whites, blacks = [], []
+        for offset in range(self.num_keys):
+            pitch = self.base_pitch + offset
+            x = len(whites) * width
+            if offset % 12 in black_steps:
+                blacks.append((pitch, QRectF(x - width * 0.32, 0, width * 0.65, height * 0.60)))
+            else:
+                whites.append((pitch, QRectF(x, 0, width, height)))
+        return whites, blacks
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-
-        w = self.width()
-        h = self.height()
-
-        white_key_indices = [i for i in range(self.num_keys) if (i % 12) not in (1, 3, 6, 8, 10)]
-        num_whites = len(white_key_indices)
-        kw = w / num_whites
-
-        # Touches blanches
-        w_idx = 0
-        white_rects = {}
-        for i in range(self.num_keys):
-            is_black = (i % 12) in (1, 3, 6, 8, 10)
-            if not is_black:
-                x = w_idx * kw
-                pitch = self.base_pitch + i
-                is_active = (self.active_pitch == pitch)
-                rect = QRectF(x, 0, kw - 1.0, h)
-                white_rects[i] = rect
-
-                grad = QLinearGradient(x, 0, x, h)
-                if is_active:
-                    grad.setColorAt(0.0, QColor("#00f0ff"))
-                    grad.setColorAt(1.0, QColor("#0284c7"))
-                else:
-                    grad.setColorAt(0.0, QColor("#e2e8f0"))
-                    grad.setColorAt(1.0, QColor("#cbd5e1"))
-
-                painter.fillRect(rect, grad)
-                painter.setPen(QColor("#475569"))
-                painter.drawRect(rect)
-                w_idx += 1
-
-        # Touches noires
-        bw = kw * 0.65
-        bh = h * 0.60
-        w_idx = 0
-        for i in range(self.num_keys):
-            is_black = (i % 12) in (1, 3, 6, 8, 10)
-            if is_black:
-                prev_white_x = (w_idx - 1) * kw
-                x = prev_white_x + kw * 0.68
-                pitch = self.base_pitch + i
-                is_active = (self.active_pitch == pitch)
-                rect = QRectF(x, 0, bw, bh)
-
-                if is_active:
-                    painter.fillRect(rect, QColor("#ff007f"))
-                else:
-                    painter.fillRect(rect, QColor("#0f172a"))
-
-                painter.setPen(QColor("#020617"))
-                painter.drawRect(rect)
-            else:
-                w_idx += 1
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.fillRect(self.rect(), QColor(self.skin.inset))
+        whites, blacks = self._key_rects()
+        for keys, cap in ((whites, self.white_cap), (blacks, self.black_cap)):
+            source = QRectF(cap.rect())
+            for pitch, bounds in keys:
+                active = pitch == self.active_pitch
+                drawn = bounds.adjusted(0.45, 1.0, -0.45, -1.5)
+                if cap is self.black_cap:
+                    painter.setPen(Qt.NoPen)
+                    painter.setBrush(QColor(0, 0, 0, 105))
+                    painter.drawRoundedRect(drawn.translated(1, 2), 3, 3)
+                if active:
+                    drawn.adjust(0, 2.5, 0, 0)
+                    painter.setOpacity(0.72)
+                painter.drawPixmap(drawn, cap, source)
+                if active:
+                    painter.setOpacity(1)
+                    painter.setPen(QPen(QColor(self.skin.accent), 1.8))
+                    painter.drawLine(drawn.bottomLeft() + QPointF(3, -2), drawn.bottomRight() + QPointF(-3, -2))
 
     def mousePressEvent(self, event):
-        x = event.position().x()
-        y = event.position().y()
-
-        w = self.width()
-        h = self.height()
-        white_key_indices = [i for i in range(self.num_keys) if (i % 12) not in (1, 3, 6, 8, 10)]
-        kw = w / len(white_key_indices)
-        bw = kw * 0.65
-        bh = h * 0.60
-
-        clicked_pitch = None
-
-        # Priorité aux touches noires si le clic est en haut
-        if y <= bh:
-            w_idx = 0
-            for i in range(self.num_keys):
-                is_black = (i % 12) in (1, 3, 6, 8, 10)
-                if is_black:
-                    prev_white_x = (w_idx - 1) * kw
-                    bx = prev_white_x + kw * 0.68
-                    if bx <= x <= bx + bw:
-                        clicked_pitch = self.base_pitch + i
-                        break
-                else:
-                    w_idx += 1
-
-        if clicked_pitch is None:
-            # Touche blanche
-            w_idx = int(x // kw)
-            if 0 <= w_idx < len(white_key_indices):
-                clicked_pitch = self.base_pitch + white_key_indices[w_idx]
-
-        if clicked_pitch:
-            self.active_pitch = clicked_pitch
-            self.update()
-            self.on_note_trigger(clicked_pitch)
-            QTimer.singleShot(200, self._release_note)
+        whites, blacks = self._key_rects()
+        for pitch, bounds in blacks + whites:
+            if bounds.contains(event.position()):
+                self.active_pitch = pitch
+                self.update()
+                self.on_note_trigger(pitch)
+                QTimer.singleShot(200, self._release_note)
+                return
 
     def _release_note(self):
         self.active_pitch = None
         self.update()
+
+
+def _with_bezel(widget, name, inset):
+    frame = QFrame()
+    frame.setObjectName(name)
+    layout = QVBoxLayout(frame)
+    layout.setContentsMargins(inset, inset, inset, inset)
+    layout.addWidget(widget)
+    return frame
+
+
+def _knob_column(title, knob, readout):
+    column = QVBoxLayout()
+    column.setSpacing(1)
+    heading = QLabel(title)
+    heading.setObjectName("synth_label")
+    column.addWidget(heading, alignment=Qt.AlignHCenter)
+    row = QHBoxLayout()
+    row.setAlignment(Qt.AlignHCenter)
+    row.setSpacing(3)
+    row.addWidget(knob)
+    row.addWidget(readout, alignment=Qt.AlignVCenter)
+    column.addLayout(row)
+    return column
 
 
 class NovaSynthGUI(QWidget):
@@ -1011,14 +859,21 @@ class NovaSynthGUI(QWidget):
     def __init__(self, plugin: NovaSynthPlugin, parent=None):
         super().__init__(parent)
         self.plugin = plugin
+        self._settings = skin_settings()
+        self._preset_bar = None
+        self._skin_id = self._settings.value(SKIN_SETTING, "walnut", type=str)
+        if self._skin_id not in SKINS:
+            self._skin_id = "walnut"
+        self.layer_cards = []
         self.selected_layer: Optional[SynthLayer] = self.plugin.layers[0] if self.plugin.layers else None
 
         self.setWindowTitle(f"NovaSynth — {self.plugin.preset_name}")
         self.resize(1080, 720)
-        self.setMinimumSize(980, 640)
+        self.setMinimumSize(960, 600)
 
         # Cache d'audition ultra-rapide (<1ms) pour une réactivité clavier instantanée
         self._note_cache: Dict[int, np.ndarray] = {}
+        self._note_cache_settings = (44100, 120.0)
         self._cache_lock = threading.Lock()
         self._cache_generation = 0
         self._prewarm_timer = QTimer(self)
@@ -1028,6 +883,7 @@ class NovaSynthGUI(QWidget):
         self._is_prewarming = False
 
         self._init_layout()
+        self._apply_skin()
         self._sync_all()
 
         # Connecter l'oscilloscope au flux audio temps réel du synthétiseur
@@ -1037,37 +893,31 @@ class NovaSynthGUI(QWidget):
         self._trigger_cache_prewarm()
 
     def _init_layout(self):
-        # Widget de fond cybernétique personnalisé
-        bg = CyberBackgroundWidget(self)
+        self.faceplate = SynthFaceplate(self)
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
-        root_layout.addWidget(bg)
+        root_layout.addWidget(self.faceplate)
 
-        main_layout = QVBoxLayout(bg)
-        main_layout.setContentsMargins(14, 12, 14, 12)
-        main_layout.setSpacing(10)
+        main_layout = QVBoxLayout(self.faceplate)
+        main_layout.setContentsMargins(25, 9, 25, 9)
+        main_layout.setSpacing(6)
 
         # -------------------------------------------------------------
         # 1. TOP HEADER : Titre Néon, Presets & Oscilloscope
         # -------------------------------------------------------------
         header_frame = QFrame()
-        header_frame.setStyleSheet("""
-            QFrame {
-                background: rgba(15, 20, 35, 0.75);
-                border: 1px solid #1e293b;
-                border-radius: 8px;
-            }
-        """)
+        header_frame.setObjectName("synth_header")
         h_layout = QHBoxLayout(header_frame)
-        h_layout.setContentsMargins(12, 8, 12, 8)
+        h_layout.setContentsMargins(9, 1, 8, 1)
         h_layout.setSpacing(12)
 
         # Logo & Titre
         v_title = QVBoxLayout()
-        lbl_title = QLabel("⚡ N O V A S Y N T H")
-        lbl_title.setStyleSheet("color: #00f0ff; font-family: 'Segoe UI', sans-serif; font-size: 16px; font-weight: bold; letter-spacing: 2px;")
-        lbl_sub = QLabel("Modular Multi-Layer Polyphonic Synthesizer // 10-Bus Multi-Out")
-        lbl_sub.setStyleSheet("color: #64748b; font-size: 9px; font-weight: bold;")
+        v_title.setSpacing(2)
+        lbl_title = QLabel("NovaSynth")
+        lbl_title.setObjectName("synth_title")
+        lbl_sub = QLabel("Polyphonique · 10 sorties stéréo")
+        lbl_sub.setObjectName("synth_caption")
         v_title.addWidget(lbl_title)
         v_title.addWidget(lbl_sub)
         h_layout.addLayout(v_title)
@@ -1082,35 +932,12 @@ class NovaSynthGUI(QWidget):
         h_preset_bar.setSpacing(4)
 
         self.combo_presets = QComboBox()
-        self.combo_presets.setStyleSheet("""
-            QComboBox {
-                background-color: #1e293b;
-                color: #f8fafc;
-                border: 1px solid #334155;
-                border-radius: 4px;
-                padding: 4px 10px;
-                min-width: 170px;
-                font-weight: bold;
-            }
-        """)
-        self.btn_save_preset = QPushButton("💾")
+        self.btn_save_preset = QPushButton()
+        self.btn_save_preset.setProperty("synthArt", "preset-save")
+        self.btn_save_preset.setProperty("synthGlyph", "save")
+        self.btn_save_preset.setAccessibleName("Enregistrer le preset")
         self.btn_save_preset.setToolTip("Enregistrer le timbre actuel sous forme de preset")
         self.btn_save_preset.setFixedWidth(32)
-        self.btn_save_preset.setStyleSheet("""
-            QPushButton {
-                background-color: #0f172a;
-                color: #38bdf8;
-                border: 1px solid #0284c7;
-                border-radius: 4px;
-                font-size: 13px;
-                padding: 4px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #0284c7;
-                color: white;
-            }
-        """)
         self.btn_save_preset.clicked.connect(self._save_current_preset)
 
         h_preset_bar.addWidget(self.combo_presets, stretch=1)
@@ -1123,60 +950,82 @@ class NovaSynthGUI(QWidget):
 
         # Oscilloscope cybernétique
         self.scope = CyberOscilloscope()
-        h_layout.addWidget(self.scope, stretch=1)
+        h_layout.addWidget(_with_bezel(self.scope, "synth_screen_bezel", 2), stretch=1)
+        self.appearance_button = QPushButton()
+        self.appearance_button.setObjectName("synth_appearance")
+        self.appearance_button.setProperty("synthArt", "theme")
+        self.appearance_button.setProperty("synthGlyph", "switch")
+        self.appearance_button.setFixedWidth(112)
+        self.appearance_button.clicked.connect(self._toggle_skin)
+        h_layout.addWidget(self.appearance_button, alignment=Qt.AlignTop)
 
         main_layout.addWidget(header_frame)
 
-        # -------------------------------------------------------------
-        # 2. CORPS CENTRAL : Liste des Couches (Gauche) & Sculpting (Droite)
-        # -------------------------------------------------------------
-        center_row = QHBoxLayout()
+        self.pages = QTabWidget()
+        self.pages.tabBar().setDrawBase(False)
+        self.vent = QLabel()
+        self.vent.setFixedSize(196, 26)
+        self.vent.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.pages.setCornerWidget(self.vent, Qt.TopRightCorner)
+        synth_page = QWidget()
+        center_row = QHBoxLayout(synth_page)
+        center_row.setContentsMargins(0, 3, 0, 0)
         center_row.setSpacing(10)
+        self.pages.addTab(synth_page, "Synthèse")
+        self.fx_panel = SynthEffectsPanel(self.plugin, self._on_effects_changed)
+        self.pages.addTab(self.fx_panel, "Effets")
 
         # --- Colonne Gauche : Stacking de Couches Sonores (Layers) ---
-        group_layers = QGroupBox("EMPILEMENT DE COUCHES (SOUND STACKING)")
-        group_layers.setStyleSheet(self._group_style("#00f0ff"))
+        group_layers = QGroupBox("COUCHES SONORES")
+        group_layers.setObjectName("synth_layers")
+        group_layers.setMinimumWidth(365)
         v_layers = QVBoxLayout(group_layers)
-        v_layers.setContentsMargins(8, 10, 8, 8)
+        v_layers.setContentsMargins(8, 7, 8, 8)
         v_layers.setSpacing(5)
-
-        # Sous-titre explicatif sur l'empilement sonore
-        lbl_stack_info = QLabel("Superposition d'oscillateurs indépendants (Lead, Sub, etc.)")
-        lbl_stack_info.setStyleSheet("color: #38bdf8; font-size: 8px; font-weight: normal; margin-left: 2px;")
-        v_layers.addWidget(lbl_stack_info)
 
         # En-tête des colonnes du tableau des couches
         hdr_widget = QWidget()
         h_hdr = QHBoxLayout(hdr_widget)
-        h_hdr.setContentsMargins(8, 2, 8, 2)
-        h_hdr.setSpacing(6)
+        h_hdr.setContentsMargins(9, 2, 5, 2)
+        h_hdr.setSpacing(4)
         lbl_h1 = QLabel("COUCHE / TIMBRE")
-        lbl_h1.setStyleSheet("color: #64748b; font-size: 8px; font-weight: bold;")
+        lbl_h1.setObjectName("synth_caption")
+        lbl_h1.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         lbl_h_wave = QLabel("ONDE")
-        lbl_h_wave.setStyleSheet("color: #64748b; font-size: 8px; font-weight: bold; min-width: 86px; text-align: center;")
+        lbl_h_wave.setObjectName("synth_caption")
+        lbl_h_wave.setFixedWidth(83)
         lbl_h2 = QLabel("SORTIE")
-        lbl_h2.setStyleSheet("color: #64748b; font-size: 8px; font-weight: bold; min-width: 68px; text-align: center;")
+        lbl_h2.setObjectName("synth_caption")
+        lbl_h2.setFixedWidth(65)
         lbl_h3 = QLabel("M")
         lbl_h3.setToolTip("Mute : Couper le son de cette couche")
-        lbl_h3.setStyleSheet("color: #64748b; font-size: 8px; font-weight: bold; width: 22px; text-align: center;")
+        lbl_h3.setObjectName("synth_caption")
+        lbl_h3.setFixedWidth(23)
+        lbl_h3.setAlignment(Qt.AlignCenter)
         lbl_h4 = QLabel("S")
         lbl_h4.setToolTip("Solo : Écouter uniquement cette couche")
-        lbl_h4.setStyleSheet("color: #64748b; font-size: 8px; font-weight: bold; width: 22px; text-align: center;")
-        lbl_h5 = QLabel("🗑")
-        lbl_h5.setToolTip("Supprimer cette couche sonore")
-        lbl_h5.setStyleSheet("color: #64748b; font-size: 8px; font-weight: bold; width: 22px; text-align: center;")
+        lbl_h4.setObjectName("synth_caption")
+        lbl_h4.setFixedWidth(23)
+        lbl_h4.setAlignment(Qt.AlignCenter)
+        self.delete_header = QLabel()
+        self.delete_header.setToolTip("Supprimer cette couche sonore")
+        self.delete_header.setAlignment(Qt.AlignCenter)
+        self.delete_header.setFixedWidth(23)
         h_hdr.addWidget(lbl_h1, stretch=1)
         h_hdr.addWidget(lbl_h_wave)
         h_hdr.addWidget(lbl_h2)
         h_hdr.addWidget(lbl_h3)
         h_hdr.addWidget(lbl_h4)
-        h_hdr.addWidget(lbl_h5)
+        h_hdr.addWidget(self.delete_header)
         v_layers.addWidget(hdr_widget)
 
         self.scroll_layers = QScrollArea()
+        self.scroll_layers.setObjectName("synth_layer_scroll")
+        self.scroll_layers.viewport().setObjectName("synth_layer_scroll_viewport")
         self.scroll_layers.setWidgetResizable(True)
-        self.scroll_layers.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.scroll_layers.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.layer_container = QWidget()
+        self.layer_container.setObjectName("synth_layer_list")
         self.layer_vbox = QVBoxLayout(self.layer_container)
         self.layer_vbox.setContentsMargins(0, 0, 0, 0)
         self.layer_vbox.setSpacing(4)
@@ -1185,39 +1034,30 @@ class NovaSynthGUI(QWidget):
 
         # Boutons d'action Couches
         h_layer_btns = QHBoxLayout()
-        self.btn_add_layer = QPushButton("➕ Ajouter Couche")
+        self.btn_add_layer = QPushButton("+ Ajouter")
+        self.btn_add_layer.setProperty("synthArt", "add")
+        self.btn_add_layer.setMinimumHeight(28)
+        self.btn_add_layer.setToolTip("Ajouter une couche sonore")
         self.btn_add_layer.clicked.connect(self._on_add_layer_clicked)
 
         # Menu déroulant rapide pour choisir directement la forme d'onde à l'ajout
-        self.btn_add_wave = QPushButton("▾")
-        self.btn_add_wave.setFixedWidth(24)
+        self.btn_add_wave = QPushButton()
+        self.btn_add_wave.setProperty("synthArt", "mute")
+        self.btn_add_wave.setProperty("synthGlyph", "down")
+        self.btn_add_wave.setAccessibleName("Ajouter une couche avec une forme d’onde")
+        self.btn_add_wave.setProperty("synthCompact", True)
+        self.btn_add_wave.setFixedWidth(30)
+        self.btn_add_wave.setMinimumHeight(28)
         self.btn_add_wave.setToolTip("Ajouter une couche sonore avec une forme d'onde spécifique...")
         self.menu_add_wave = QMenu(self)
-        self.menu_add_wave.setStyleSheet("""
-            QMenu {
-                background-color: #0f172a;
-                color: #f1f5f9;
-                border: 1px solid #00f0ff;
-                border-radius: 4px;
-                padding: 4px;
-                font-weight: bold;
-                font-size: 11px;
-            }
-            QMenu::item {
-                padding: 6px 14px;
-                border-radius: 3px;
-            }
-            QMenu::item:selected {
-                background-color: #0284c7;
-                color: #ffffff;
-            }
-        """)
         for w_id, w_name, w_ico in WAVEFORM_ITEMS_FULL:
             act = self.menu_add_wave.addAction(f"{w_ico}  Ajouter Couche {w_name}")
             act.triggered.connect(lambda checked=False, wid=w_id: self._on_add_layer_with_waveform(wid))
         self.btn_add_wave.setMenu(self.menu_add_wave)
 
-        self.btn_dup_layer = QPushButton("📋 Dupliquer")
+        self.btn_dup_layer = QPushButton("Dupliquer")
+        self.btn_dup_layer.setProperty("synthArt", "duplicate")
+        self.btn_dup_layer.setMinimumHeight(28)
         self.btn_dup_layer.clicked.connect(self._on_dup_layer_clicked)
         h_layer_btns.addWidget(self.btn_add_layer)
         h_layer_btns.addWidget(self.btn_add_wave)
@@ -1227,76 +1067,37 @@ class NovaSynthGUI(QWidget):
         center_row.addWidget(group_layers, stretch=4)
 
         # --- Colonne Droite : Sound Sculpting de la couche sélectionnée ---
-        group_sculpt = QGroupBox("SCULPTURE SONORE (COUCHE SÉLECTIONNÉE)")
-        group_sculpt.setStyleSheet(self._group_style("#ff007f"))
+        group_sculpt = QGroupBox("COUCHE SÉLECTIONNÉE")
+        group_sculpt.setObjectName("synth_controls")
         v_sculpt = QVBoxLayout(group_sculpt)
-        v_sculpt.setContentsMargins(12, 12, 12, 10)
-        v_sculpt.setSpacing(10)
+        v_sculpt.setContentsMargins(9, 7, 9, 8)
+        v_sculpt.setSpacing(5)
 
         # -------------------------------------------------------------
         # En-tête Couche Active & Sélecteur Forme d'Onde en haut à droite
         # -------------------------------------------------------------
         header_layer_bar = QFrame()
         header_layer_bar.setObjectName("header_layer_bar")
-        header_layer_bar.setFixedHeight(38)
-        header_layer_bar.setStyleSheet("""
-            QFrame#header_layer_bar {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(15, 23, 42, 0.95), stop:1 rgba(30, 41, 59, 0.75));
-                border: 1px solid #334155;
-                border-radius: 6px;
-            }
-            QLabel {
-                border: none;
-                background: transparent;
-            }
-        """)
+        header_layer_bar.setFixedHeight(34)
         h_layer_bar = QHBoxLayout(header_layer_bar)
         h_layer_bar.setContentsMargins(10, 4, 10, 4)
         h_layer_bar.setSpacing(10)
 
-        self.lbl_selected_layer_badge = QLabel("● COUCHE ACTIVE :")
+        self.lbl_selected_layer_badge = QLabel("●")
         self.lbl_selected_layer_badge.setStyleSheet("color: #00f0ff; font-weight: bold; font-size: 11px; border: none; background: transparent;")
         self.lbl_selected_layer_name = QLabel("Layer 1")
-        self.lbl_selected_layer_name.setStyleSheet("color: #f8fafc; font-weight: bold; font-size: 13px; border: none; background: transparent;")
+        self.lbl_selected_layer_name.setObjectName("synth_readout")
         h_layer_bar.addWidget(self.lbl_selected_layer_badge)
-        h_layer_bar.addWidget(self.lbl_selected_layer_name)
-
-        h_layer_bar.addStretch(1)
+        self.lbl_selected_layer_name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        h_layer_bar.addWidget(self.lbl_selected_layer_name, 1)
 
         # En haut à droite : Sélecteur de Forme d'Onde
-        lbl_wave_prompt = QLabel("FORME D'ONDE :")
-        lbl_wave_prompt.setStyleSheet("color: #00f0ff; font-weight: bold; font-size: 11px; letter-spacing: 0.5px;")
+        lbl_wave_prompt = QLabel("Forme d’onde")
+        lbl_wave_prompt.setObjectName("synth_label")
         h_layer_bar.addWidget(lbl_wave_prompt)
 
         self.combo_wave = QComboBox()
-        self.combo_wave.setFixedSize(210, 26)
-        self.combo_wave.setStyleSheet("""
-            QComboBox {
-                background-color: #0f172a;
-                color: #38bdf8;
-                border: 1.5px solid #0284c7;
-                border-radius: 4px;
-                padding: 2px 8px;
-                font-size: 11px;
-                font-weight: bold;
-            }
-            QComboBox:hover {
-                border-color: #00f0ff;
-                background-color: #162036;
-            }
-            QComboBox::drop-down {
-                border: none;
-                width: 14px;
-            }
-            QComboBox QAbstractItemView {
-                background-color: #0f172a;
-                color: #f1f5f9;
-                selection-background-color: #0284c7;
-                selection-color: #ffffff;
-                border: 1px solid #00f0ff;
-                padding: 4px;
-            }
-        """)
+        self.combo_wave.setFixedSize(210, 27)
         for wave_id, wave_name, wave_icon in WAVEFORM_ITEMS_FULL:
             self.combo_wave.addItem(f"{wave_icon} {wave_name}", userData=wave_id)
 
@@ -1310,88 +1111,65 @@ class NovaSynthGUI(QWidget):
         # Ligne Paramètres Oscillateur : Octave, Demi-tons, Volume, Pan, Sortie
         # -------------------------------------------------------------
         row_osc = QHBoxLayout()
-        row_osc.setSpacing(10)
+        row_osc.setSpacing(5)
 
         # Octave
-        v_oct = QVBoxLayout()
-        v_oct.setSpacing(3)
-        lbl_oct = QLabel("OCTAVE :")
-        lbl_oct.setStyleSheet("color: #94a3b8; font-size: 9px; font-weight: bold;")
-        v_oct.addWidget(lbl_oct, alignment=Qt.AlignHCenter)
+        self.slider_octave = SynthKnob("Octave", 44)
+        self.slider_octave.setRange(-3, 3)
         self.combo_oct = QComboBox()
-        self.combo_oct.setFixedHeight(24)
-        for o in [-2, -1, 0, 1, 2]:
-            self.combo_oct.addItem(f"{o:+d}" if o != 0 else "0", userData=o)
+        self.combo_oct.setProperty("synthCompact", True)
+        self.combo_oct.setAccessibleName("Sélection d’octave")
+        self.combo_oct.setFixedSize(45, 25)
+        for octave in range(-3, 4):
+            self.combo_oct.addItem(f"{octave:+d}" if octave else "0", userData=octave)
+        self.slider_octave.valueChanged.connect(lambda value: self.combo_oct.setCurrentIndex(self.combo_oct.findData(value)))
         self.combo_oct.currentIndexChanged.connect(self._on_oct_changed)
-        v_oct.addWidget(self.combo_oct)
-        lbl_oct_sub = QLabel("hauteur")
-        lbl_oct_sub.setStyleSheet("color: #64748b; font-size: 9px;")
-        v_oct.addWidget(lbl_oct_sub, alignment=Qt.AlignHCenter)
-        row_osc.addLayout(v_oct)
+        row_osc.addLayout(_knob_column("OCTAVE", self.slider_octave, self.combo_oct))
 
         # Demi-tons
-        v_semi = QVBoxLayout()
-        v_semi.setSpacing(3)
-        lbl_semi = QLabel("DEMI-TONS :")
-        lbl_semi.setStyleSheet("color: #94a3b8; font-size: 9px; font-weight: bold;")
-        v_semi.addWidget(lbl_semi, alignment=Qt.AlignHCenter)
-        self.slider_semi = QSlider(Qt.Horizontal)
-        self.slider_semi.setFixedHeight(24)
+        self.slider_semi = SynthKnob("Demi-tons", 44)
         self.slider_semi.setRange(-12, 12)
         self.slider_semi.valueChanged.connect(self._on_semi_changed)
-        v_semi.addWidget(self.slider_semi)
         self.lbl_semi_val = QLabel("0 st")
-        self.lbl_semi_val.setStyleSheet("color: #f1f5f9; font-size: 10px; font-weight: bold;")
-        v_semi.addWidget(self.lbl_semi_val, alignment=Qt.AlignHCenter)
-        row_osc.addLayout(v_semi)
+        self.lbl_semi_val.setObjectName("synth_number")
+        self.lbl_semi_val.setMinimumWidth(42)
+        self.lbl_semi_val.setAlignment(Qt.AlignCenter)
+        row_osc.addLayout(_knob_column("DEMI-TONS", self.slider_semi, self.lbl_semi_val))
 
         # Volume Couche
-        v_lvol = QVBoxLayout()
-        v_lvol.setSpacing(3)
-        lbl_vol = QLabel("VOLUME :")
-        lbl_vol.setStyleSheet("color: #94a3b8; font-size: 9px; font-weight: bold;")
-        v_lvol.addWidget(lbl_vol, alignment=Qt.AlignHCenter)
-        self.slider_lvol = QSlider(Qt.Horizontal)
-        self.slider_lvol.setFixedHeight(24)
+        self.slider_lvol = SynthKnob("Volume de la couche", 44)
         self.slider_lvol.setRange(0, 150)
         self.slider_lvol.valueChanged.connect(self._on_lvol_changed)
-        v_lvol.addWidget(self.slider_lvol)
         self.lbl_lvol_val = QLabel("80%")
-        self.lbl_lvol_val.setStyleSheet("color: #f1f5f9; font-size: 10px; font-weight: bold;")
-        v_lvol.addWidget(self.lbl_lvol_val, alignment=Qt.AlignHCenter)
-        row_osc.addLayout(v_lvol)
+        self.lbl_lvol_val.setObjectName("synth_number")
+        self.lbl_lvol_val.setMinimumWidth(42)
+        self.lbl_lvol_val.setAlignment(Qt.AlignCenter)
+        row_osc.addLayout(_knob_column("VOLUME", self.slider_lvol, self.lbl_lvol_val))
 
         # Panoramique
-        v_lpan = QVBoxLayout()
-        v_lpan.setSpacing(3)
-        lbl_pan = QLabel("PANORAMIQUE :")
-        lbl_pan.setStyleSheet("color: #94a3b8; font-size: 9px; font-weight: bold;")
-        v_lpan.addWidget(lbl_pan, alignment=Qt.AlignHCenter)
-        self.slider_lpan = QSlider(Qt.Horizontal)
-        self.slider_lpan.setFixedHeight(24)
+        self.slider_lpan = SynthKnob("Panoramique", 44)
         self.slider_lpan.setRange(-100, 100)
         self.slider_lpan.valueChanged.connect(self._on_lpan_changed)
-        v_lpan.addWidget(self.slider_lpan)
         self.lbl_lpan_val = QLabel("C")
-        self.lbl_lpan_val.setStyleSheet("color: #f1f5f9; font-size: 10px; font-weight: bold;")
-        v_lpan.addWidget(self.lbl_lpan_val, alignment=Qt.AlignHCenter)
-        row_osc.addLayout(v_lpan)
+        self.lbl_lpan_val.setObjectName("synth_number")
+        self.lbl_lpan_val.setMinimumWidth(42)
+        self.lbl_lpan_val.setAlignment(Qt.AlignCenter)
+        row_osc.addLayout(_knob_column("PANORAMIQUE", self.slider_lpan, self.lbl_lpan_val))
 
         # Sortie Stéréo (1 à 10)
         v_bus = QVBoxLayout()
-        v_bus.setSpacing(3)
-        lbl_bus = QLabel("SORTIE STÉRÉO :")
-        lbl_bus.setStyleSheet("color: #94a3b8; font-size: 9px; font-weight: bold;")
+        v_bus.setSpacing(1)
+        lbl_bus = QLabel("SORTIE STÉRÉO")
+        lbl_bus.setObjectName("synth_label")
         v_bus.addWidget(lbl_bus, alignment=Qt.AlignHCenter)
         self.combo_bus = QComboBox()
-        self.combo_bus.setFixedHeight(24)
+        self.combo_bus.setFixedHeight(26)
         for b_i in range(10):
             self.combo_bus.addItem(f"Sortie {b_i + 1} (Bus {b_i})", userData=b_i)
         self.combo_bus.currentIndexChanged.connect(self._on_bus_changed)
+        v_bus.addStretch(1)
         v_bus.addWidget(self.combo_bus)
-        lbl_bus_sub = QLabel("routage")
-        lbl_bus_sub.setStyleSheet("color: #64748b; font-size: 9px;")
-        v_bus.addWidget(lbl_bus_sub, alignment=Qt.AlignHCenter)
+        v_bus.addStretch(1)
         row_osc.addLayout(v_bus)
 
         v_sculpt.addLayout(row_osc)
@@ -1403,8 +1181,9 @@ class NovaSynthGUI(QWidget):
         # Section Filtre
         v_filt_col = QVBoxLayout()
         self.filter_view = FilterCurveWidget()
+        self.filter_view.setMinimumHeight(62)
         self.filter_view.filter_changed.connect(self._on_filter_view_dragged)
-        v_filt_col.addWidget(self.filter_view)
+        v_filt_col.addWidget(_with_bezel(self.filter_view, "synth_graph_bezel", 1), 1)
 
         h_filt_ctrls = QHBoxLayout()
         self.combo_ftype = QComboBox()
@@ -1413,14 +1192,14 @@ class NovaSynthGUI(QWidget):
         h_filt_ctrls.addWidget(self.combo_ftype)
 
         # Cutoff
-        self.slider_cutoff = QSlider(Qt.Horizontal)
+        self.slider_cutoff = SynthKnob("Fréquence de coupure", 35)
         self.slider_cutoff.setRange(20, 15000)
         self.slider_cutoff.valueChanged.connect(self._on_cutoff_changed)
         h_filt_ctrls.addWidget(QLabel("Cutoff:"))
         h_filt_ctrls.addWidget(self.slider_cutoff)
 
         # Resonance
-        self.slider_res = QSlider(Qt.Horizontal)
+        self.slider_res = SynthKnob("Résonance", 35)
         self.slider_res.setRange(2, 50)
         self.slider_res.valueChanged.connect(self._on_res_changed)
         h_filt_ctrls.addWidget(QLabel("Res:"))
@@ -1432,33 +1211,34 @@ class NovaSynthGUI(QWidget):
         # Section ADSR
         v_adsr_col = QVBoxLayout()
         self.adsr_view = InteractiveADSRWidget()
+        self.adsr_view.setMinimumHeight(62)
         self.adsr_view.adsr_changed.connect(self._on_adsr_view_dragged)
-        v_adsr_col.addWidget(self.adsr_view)
+        v_adsr_col.addWidget(_with_bezel(self.adsr_view, "synth_graph_bezel", 1), 1)
 
         h_adsr_ctrls = QHBoxLayout()
         # Attack
-        self.slider_att = QSlider(Qt.Horizontal)
+        self.slider_att = SynthKnob("Attaque", 35)
         self.slider_att.setRange(1, 2000)  # ms
         self.slider_att.valueChanged.connect(self._on_adsr_changed)
         h_adsr_ctrls.addWidget(QLabel("A:"))
         h_adsr_ctrls.addWidget(self.slider_att)
 
         # Decay
-        self.slider_dec = QSlider(Qt.Horizontal)
+        self.slider_dec = SynthKnob("Déclin", 35)
         self.slider_dec.setRange(5, 3000)
         self.slider_dec.valueChanged.connect(self._on_adsr_changed)
         h_adsr_ctrls.addWidget(QLabel("D:"))
         h_adsr_ctrls.addWidget(self.slider_dec)
 
         # Sustain
-        self.slider_sus = QSlider(Qt.Horizontal)
+        self.slider_sus = SynthKnob("Sustain", 35)
         self.slider_sus.setRange(0, 100)
         self.slider_sus.valueChanged.connect(self._on_adsr_changed)
         h_adsr_ctrls.addWidget(QLabel("S:"))
         h_adsr_ctrls.addWidget(self.slider_sus)
 
         # Release
-        self.slider_rel = QSlider(Qt.Horizontal)
+        self.slider_rel = SynthKnob("Relâchement", 35)
         self.slider_rel.setRange(5, 4000)
         self.slider_rel.valueChanged.connect(self._on_adsr_changed)
         h_adsr_ctrls.addWidget(QLabel("R:"))
@@ -1467,133 +1247,68 @@ class NovaSynthGUI(QWidget):
         v_adsr_col.addLayout(h_adsr_ctrls)
         row_dsp.addLayout(v_adsr_col, stretch=1)
 
-        v_sculpt.addLayout(row_dsp)
+        v_sculpt.addLayout(row_dsp, 1)
         center_row.addWidget(group_sculpt, stretch=6)
 
-        main_layout.addLayout(center_row, stretch=1)
+        main_layout.addWidget(self.pages, stretch=1)
 
         # -------------------------------------------------------------
-        # 3. BOTTOM RACK : Master FX (Délai & Réverb) et Clavier d'écoute
+        # 3. Sortie et clavier d'écoute communs aux deux onglets
         # -------------------------------------------------------------
         bottom_frame = QFrame()
-        bottom_frame.setStyleSheet("""
-            QFrame {
-                background: rgba(15, 20, 35, 0.75);
-                border: 1px solid #1e293b;
-                border-radius: 8px;
-            }
-        """)
+        bottom_frame.setObjectName("synth_output")
         bot_layout = QHBoxLayout(bottom_frame)
-        bot_layout.setContentsMargins(10, 6, 10, 6)
+        bot_layout.setContentsMargins(9, 2, 9, 2)
         bot_layout.setSpacing(12)
 
-        # Délai Stéréo
-        self.chk_delay = QCheckBox("Ping-Pong Delay")
-        self.chk_delay.setChecked(self.plugin.delay.enabled)
-        self.chk_delay.toggled.connect(self._on_delay_toggled)
-        bot_layout.addWidget(self.chk_delay)
-
-        bot_layout.addWidget(QLabel("Delay Mix:"))
-        self.slider_del_mix = QSlider(Qt.Horizontal)
-        self.slider_del_mix.setRange(0, 100)
-        self.slider_del_mix.setValue(int(self.plugin.delay.mix * 100))
-        self.slider_del_mix.valueChanged.connect(self._on_delay_mix_changed)
-        bot_layout.addWidget(self.slider_del_mix)
-
-        # Réverbération
-        self.chk_reverb = QCheckBox("Studio Reverb")
-        self.chk_reverb.setChecked(self.plugin.reverb.enabled)
-        self.chk_reverb.toggled.connect(self._on_reverb_toggled)
-        bot_layout.addWidget(self.chk_reverb)
-
-        bot_layout.addWidget(QLabel("Reverb Mix:"))
-        self.slider_rev_mix = QSlider(Qt.Horizontal)
-        self.slider_rev_mix.setRange(0, 100)
-        self.slider_rev_mix.setValue(int(self.plugin.reverb.mix * 100))
-        self.slider_rev_mix.valueChanged.connect(self._on_reverb_mix_changed)
-        bot_layout.addWidget(self.slider_rev_mix)
-
-        # Master Vol
-        bot_layout.addWidget(QLabel("Master Vol:"))
-        self.slider_master = QSlider(Qt.Horizontal)
-        self.slider_master.setRange(0, 150)
-        self.slider_master.setValue(int(self.plugin.master_volume * 100))
+        bot_layout.addWidget(QLabel("Niveau de sortie"))
+        self.slider_master = SynthKnob("Niveau de sortie", 40)
+        self.slider_master.setRange(0, 200)
+        self.slider_master.setAccessibleName("Niveau de sortie")
         self.slider_master.valueChanged.connect(self._on_master_vol_changed)
         bot_layout.addWidget(self.slider_master)
+        self.lbl_master_value = QLabel()
+        self.lbl_master_value.setObjectName("synth_number")
+        self.lbl_master_value.setMinimumWidth(54)
+        self.lbl_master_value.setAlignment(Qt.AlignCenter)
+        bot_layout.addWidget(self.lbl_master_value)
+        bot_layout.addStretch(3)
 
         main_layout.addWidget(bottom_frame)
 
         # Clavier d'écoute temps réel
         self.audition_keys = MiniAuditionKeyboard(self._on_audition_note)
-        main_layout.addWidget(self.audition_keys)
+        main_layout.addWidget(_with_bezel(self.audition_keys, "synth_keybed", 1))
 
-    def _group_style(self, accent_color: str) -> str:
-        return f"""
-            QGroupBox {{
-                background-color: rgba(15, 22, 38, 0.70);
-                border: 1px solid {accent_color}44;
-                border-radius: 8px;
-                margin-top: 18px;
-                font-weight: bold;
-                color: #e2e8f0;
-                font-size: 11px;
-            }}
-            QGroupBox::title {{
-                subcontrol-origin: margin;
-                left: 12px;
-                padding: 0 6px;
-                color: {accent_color};
-            }}
-            QLabel {{
-                color: #94a3b8;
-                font-size: 10px;
-                font-weight: bold;
-            }}
-            QSlider::groove:horizontal {{
-                background: #1e293b;
-                height: 5px;
-                border-radius: 2px;
-            }}
-            QSlider::sub-page:horizontal {{
-                background: {accent_color};
-                border-radius: 2px;
-            }}
-            QSlider::handle:horizontal {{
-                background: #f8fafc;
-                border: 1px solid {accent_color};
-                width: 12px;
-                margin-top: -4px;
-                margin-bottom: -4px;
-                border-radius: 6px;
-            }}
-            QPushButton {{
-                background: #1e293b;
-                color: #f1f5f9;
-                border: 1px solid #334155;
-                border-radius: 4px;
-                padding: 5px 10px;
-                font-size: 11px;
-                font-weight: bold;
-            }}
-            QPushButton:hover {{
-                background: #334155;
-                border-color: {accent_color};
-            }}
-            QComboBox {{
-                background-color: #1e293b;
-                color: #f8fafc;
-                border: 1px solid #334155;
-                border-radius: 4px;
-                padding: 3px 8px;
-                font-size: 10px;
-                font-weight: bold;
-            }}
-            QCheckBox {{
-                color: #f1f5f9;
-                font-weight: bold;
-                font-size: 11px;
-            }}
-        """
+    def _toggle_skin(self):
+        self._skin_id = "aluminum" if self._skin_id == "walnut" else "walnut"
+        self._settings.setValue(SKIN_SETTING, self._skin_id)
+        self._apply_skin()
+
+    def _apply_skin(self):
+        skin = SKINS[self._skin_id]
+        self.setStyleSheet(skin.stylesheet())
+        self.faceplate.set_skin(skin)
+        self.audition_keys.set_skin(skin)
+        self.vent.setPixmap(skin.pixmap("vent").scaled(184, 24, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+        self.delete_header.setPixmap(skin.pixmap("glyph-delete").scaled(11, 11, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        for knob in self.findChildren(SynthKnob):
+            knob.set_skin(skin)
+        next_skin = SKINS["aluminum" if self._skin_id == "walnut" else "walnut"]
+        self.appearance_button.setText(skin.name)
+        self.appearance_button.setAccessibleName(f"Habillage {skin.name}")
+        self.appearance_button.setToolTip(f"Passer à l’habillage {next_skin.name}")
+        skin.apply_icons(self.findChildren(QPushButton))
+        self._apply_preset_bar_skin(skin)
+
+    def set_preset_bar(self, bar):
+        self._preset_bar = bar
+        self._apply_preset_bar_skin(SKINS[self._skin_id])
+
+    def _apply_preset_bar_skin(self, skin):
+        if self._preset_bar is not None:
+            self._preset_bar.setStyleSheet(skin.stylesheet())
+            skin.apply_icons(self._preset_bar.findChildren(QPushButton))
 
     def _sync_all(self):
         if self.plugin.layers and self.selected_layer not in self.plugin.layers:
@@ -1630,6 +1345,7 @@ class NovaSynthGUI(QWidget):
             l = self.selected_layer
             self.lbl_selected_layer_badge.setStyleSheet(f"color: {l.color}; font-weight: bold; font-size: 11px;")
             self.lbl_selected_layer_name.setText(l.name)
+            self.lbl_selected_layer_name.setToolTip(l.name)
 
             self.combo_wave.blockSignals(True)
             cur_w = (l.waveform or "saw").lower()
@@ -1639,12 +1355,9 @@ class NovaSynthGUI(QWidget):
                     break
             self.combo_wave.blockSignals(False)
 
-            self.combo_oct.blockSignals(True)
-            for idx in range(self.combo_oct.count()):
-                if self.combo_oct.itemData(idx) == l.octave:
-                    self.combo_oct.setCurrentIndex(idx)
-                    break
-            self.combo_oct.blockSignals(False)
+            with QSignalBlocker(self.combo_oct), QSignalBlocker(self.slider_octave):
+                self.combo_oct.setCurrentIndex(self.combo_oct.findData(l.octave))
+                self.slider_octave.setValue(l.octave)
 
             self.slider_semi.blockSignals(True)
             self.slider_semi.setValue(l.semitone)
@@ -1699,27 +1412,12 @@ class NovaSynthGUI(QWidget):
 
             self.adsr_view.set_adsr(l.attack, l.decay, l.sustain, l.release)
 
-        # 3. Synchroniser les effets Master et le volume Master
-        if hasattr(self, "chk_delay"):
-            self.chk_delay.blockSignals(True)
-            self.chk_delay.setChecked(self.plugin.delay.enabled)
-            self.chk_delay.blockSignals(False)
-        if hasattr(self, "slider_del_mix"):
-            self.slider_del_mix.blockSignals(True)
-            self.slider_del_mix.setValue(int(round(self.plugin.delay.mix * 100)))
-            self.slider_del_mix.blockSignals(False)
-        if hasattr(self, "chk_reverb"):
-            self.chk_reverb.blockSignals(True)
-            self.chk_reverb.setChecked(self.plugin.reverb.enabled)
-            self.chk_reverb.blockSignals(False)
-        if hasattr(self, "slider_rev_mix"):
-            self.slider_rev_mix.blockSignals(True)
-            self.slider_rev_mix.setValue(int(round(self.plugin.reverb.mix * 100)))
-            self.slider_rev_mix.blockSignals(False)
-        if hasattr(self, "slider_master"):
-            self.slider_master.blockSignals(True)
-            self.slider_master.setValue(int(round(self.plugin.master_volume * 100)))
-            self.slider_master.blockSignals(False)
+        self.fx_panel.sync()
+        master_percent = round(self.plugin.master_volume * 100)
+        self.slider_master.blockSignals(True)
+        self.slider_master.setValue(master_percent)
+        self.slider_master.blockSignals(False)
+        self.lbl_master_value.setText(f"{master_percent} %")
 
         # 4. Synchroniser la sélection du combo des presets
         self.combo_presets.blockSignals(True)
@@ -1760,6 +1458,11 @@ class NovaSynthGUI(QWidget):
 
         self._is_prewarming = True
         gen = self._cache_generation
+        sample_rate, bpm = settings = self._audition_settings()
+        with self._cache_lock:
+            if self._note_cache_settings != settings:
+                self._note_cache.clear()
+                self._note_cache_settings = settings
 
         def worker():
             try:
@@ -1769,11 +1472,11 @@ class NovaSynthGUI(QWidget):
                     if gen != self._cache_generation:
                         return
                     with self._cache_lock:
-                        already = (p in self._note_cache)
+                        already = p in self._note_cache
                     if not already:
-                        w = self.plugin.render_note(p, duration_sec=0.35, sample_rate=44100, velocity=105)
+                        w = self.plugin.render_note(p, duration_sec=0.35, sample_rate=sample_rate, velocity=105, bpm=bpm)
                         with self._cache_lock:
-                            if gen == self._cache_generation:
+                            if gen == self._cache_generation and settings == self._note_cache_settings:
                                 self._note_cache[p] = w
                     # Pause pour laisser respirer le processeur
                     time.sleep(0.01)
@@ -1882,7 +1585,7 @@ class NovaSynthGUI(QWidget):
             self._sync_all()
 
     def _on_oct_changed(self, index: int):
-        if self.selected_layer:
+        if self.selected_layer and index >= 0:
             self.selected_layer.octave = int(self.combo_oct.itemData(index))
             self._invalidate_note_cache()
             self._sync_all()
@@ -2090,37 +1793,51 @@ class NovaSynthGUI(QWidget):
                         p.combo_presets.blockSignals(False)
                     break
 
-    def _on_delay_toggled(self, checked: bool):
-        self.plugin.delay.enabled = checked
+    def _on_effects_changed(self):
         self._invalidate_note_cache()
-
-    def _on_delay_mix_changed(self, val: int):
-        self.plugin.delay.mix = val / 100.0
-        self._invalidate_note_cache()
-
-    def _on_reverb_toggled(self, checked: bool):
-        self.plugin.reverb.enabled = checked
-        self._invalidate_note_cache()
-
-    def _on_reverb_mix_changed(self, val: int):
-        self.plugin.reverb.mix = val / 100.0
-        self._invalidate_note_cache()
+        parent = self.parentWidget()
+        while parent is not None:
+            set_dirty = getattr(parent, "set_dirty", None)
+            if callable(set_dirty):
+                set_dirty(True)
+                break
+            parent = parent.parentWidget()
 
     def _on_master_vol_changed(self, val: int):
-        self.plugin.master_volume = val / 100.0
-        self._invalidate_note_cache()
+        with self.plugin._dsp_lock:
+            self.plugin.master_volume = val / 100.0
+        self.lbl_master_value.setText(f"{val} %")
+        self._on_effects_changed()
+
+    def _audition_settings(self) -> tuple[int, float]:
+        from core.audio_engine import get_global_audio_engine
+        engine = get_global_audio_engine()
+        bpm = 120.0
+        sample_rate = 44100
+        if engine is not None:
+            if engine.project is not None and self.plugin.delay.enabled and self.plugin.delay_division != "free":
+                bpm = max(20.0, engine.project.bpm)
+            if getattr(engine._stream, "active", False):
+                sample_rate = engine.sample_rate
+        return sample_rate, bpm
 
     def _on_audition_note(self, pitch: int):
         """Déclenche immédiatement l'audio d'une note (réponse instantanée < 1ms via cache) et anime l'oscilloscope."""
+        sample_rate, bpm = settings = self._audition_settings()
         with self._cache_lock:
+            if self._note_cache_settings != settings:
+                self._note_cache.clear()
+                self._note_cache_settings = settings
             wave = self._note_cache.get(pitch)
+            generation = self._cache_generation
 
         if wave is None:
-            wave = self.plugin.render_note(pitch, duration_sec=0.35, sample_rate=44100, velocity=105)
+            wave = self.plugin.render_note(pitch, duration_sec=0.35, sample_rate=sample_rate, velocity=105, bpm=bpm)
             with self._cache_lock:
-                self._note_cache[pitch] = wave
+                if generation == self._cache_generation and settings == self._note_cache_settings:
+                    self._note_cache[pitch] = wave
 
-        self.scope.set_audio_data(wave)
+        self.scope.set_audio_data(wave[:sample_rate // 20])
 
         from plugins.base import play_plugin_audition
         play_plugin_audition(

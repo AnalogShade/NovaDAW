@@ -164,7 +164,10 @@ Le registre est un singleton centralisant l'énumération et l'instanciation dyn
 - **Matrice Multi-Sorties 10 Bus Stéréo (Bus 0 à Bus 9 / Out 1 à Out 10)** : Permet à plusieurs pistes du DAW de piloter la même instance sur des canaux audio séparés.
 - **Double Enveloppe ADSR & Filtre Analogique Cytomic SVF** :
   - Filtre State-Variable multimode (Passe-Bas, Passe-Haut, Passe-Bande, Rejet/Notch) avec résonance $Q$ jusqu'à 10 et saturation analogique (*Drive*).
-- **LFO Multi-Destinations & Effets d'Espace** : LFO routable vers pitch, cutoff, pan ou volume, Délai Ping-Pong stéréo et Réverbération studio.
+- **LFO multi-destinations** : modulation du pitch, du cutoff, du panoramique ou du volume.
+- **Effets de sortie** : saturation, chorus stéréo, égaliseur trois bandes, délai ping-pong libre ou synchronisé au tempo et réverbération studio. L’onglet **Effets** présente les modules dans l’ordre du signal. Les réglages sont enregistrés dans les projets et les presets.
+- **Habillages Noyer et Aluminium**. Le bouton en haut à droite alterne les deux finitions. NovaSynth mémorise cette préférence sur le poste. Les potentiomètres se règlent par glissement vertical, avec **Maj** pour un réglage fin.
+- Les habillages utilisent des images de composants matériels dans `assets/novasynth/`. Les boutons, cadres, têtes de vis, potentiomètres et touches réutilisent des pièces générées pour chaque finition. Les contrôles Qt affichent les libellés et les états actifs, les potentiomètres orientent leur repère selon la valeur et l’oscilloscope affiche le signal du moteur.
 - **Banque d'Usine de 34 Presets** : Leads Cyberpunk, Pads, Basses, Harpes, Violons et Rhodes.
 
 ---

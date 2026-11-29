@@ -90,6 +90,20 @@ sequenceDiagram
 - `novadaw_set_synth_preset` : Application directe d'un des 34 presets d'usine de NovaSynth.
 - `novadaw_get_synth_state` : Extraction complète de l'état du synthétiseur.
 
+`novadaw_configure_synth` accepte une mise à jour partielle des cinq effets dans `effects`. Par exemple, cette commande active un chorus léger et cale le délai sur une croche pointée.
+
+```json
+{
+  "track_id_or_name": "Nappe",
+  "effects": {
+    "chorus": {"enabled": true, "rate_hz": 0.35, "mix": 0.25},
+    "delay": {"enabled": true, "division": "1/8D"}
+  }
+}
+```
+
+`novadaw_get_synth_state` retourne les réglages dans `state`. `novadaw_configure_plugin` accepte le même objet sous `parameters.effects` et permet aussi de modifier un groupe directement, par exemple `parameters: {"delay": {"mix": 0.2}}`. Les autres réglages du délai, dont sa division, gardent leur valeur. Pour charger le nouveau schéma dans un client déjà connecté, rechargez le serveur MCP après la mise à jour de NovaDAW.
+
 ### 2.6. Matériel & Périphériques
 - `novadaw_get_hardware_devices` : Détection matérielle (cartes graphiques GPU, VRAM, pilotes audio hôtes ASIO/WASAPI).
 - `novadaw_set_audio_device` : Changement à chaud de la carte son de sortie, de la fréquence et du buffer.

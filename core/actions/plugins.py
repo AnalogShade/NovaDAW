@@ -190,7 +190,11 @@ def set_plugin_bypass(app, track_id: str, plugin_instance_id: str, enabled: bool
 
 @action_registry.register(
     name="novadaw_configure_plugin",
-    description="Modifie les paramètres d'une instance de plugin, dont les réglages de Nova Piano et le preset.",
+    description=(
+        "Modifie les paramètres ou le preset d'une instance de plugin. Pour NovaSynth, parameters accepte "
+        "les réglages d'effets sous effects, ou directement sous chorus, eq, delay, reverb, "
+        "saturation_enabled, saturation_drive et saturation_mix."
+    ),
     tags=["plugins", "track"]
 )
 def configure_plugin(app, track_id: str, plugin_instance_id: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
