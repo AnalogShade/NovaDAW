@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -107,8 +108,9 @@ def build_dll(quiet: bool = False) -> int:
         return 1
 
     vcvars = find_vcvars64()
-    if vcvars is None:
-        print("[build_native_dsp] Could not locate MSVC vcvars64.bat.", file=sys.stderr)
+    has_cl = shutil.which("cl.exe") is not None
+    if vcvars is None and not has_cl:
+        print("[build_native_dsp] Could not locate MSVC vcvars64.bat or cl.exe.", file=sys.stderr)
         return 1
 
     DLL_OUTPUT.parent.mkdir(parents=True, exist_ok=True)
@@ -120,9 +122,10 @@ def build_dll(quiet: bool = False) -> int:
         tmp_dll_path = tmp / "nova_dsp.dll"
 
         bat_path = tmp / "build.bat"
+        vcvars_line = f'call "{vcvars}" >nul || exit /b %errorlevel%\r\n' if vcvars is not None else ""
         bat_content = (
             "@echo off\r\n"
-            f'call "{vcvars}" >nul || exit /b %errorlevel%\r\n'
+            f"{vcvars_line}"
             f'cl.exe /nologo /TC /std:c11 /O2 /Oi /fp:precise /MT /LD /W3 '
             f'/D_CRT_SECURE_NO_WARNINGS '
             f'/Fo"{obj_path}" /Fe"{tmp_dll_path}" "{C_SOURCE}" '
@@ -130,7 +133,7 @@ def build_dll(quiet: bool = False) -> int:
         )
         bat_path.write_text(bat_content, encoding="utf-8")
         if not quiet:
-            print(f"[build_native_dsp] Using vcvars64: {vcvars}")
+            print(f"[build_native_dsp] Using vcvars64: {vcvars or 'PATH (cl.exe)'}")
             print(f"[build_native_dsp] Compiling {C_SOURCE.name} -> {DLL_OUTPUT.name}...")
 
         proc = subprocess.run(
@@ -153,18 +156,20 @@ def build_dll(quiet: bool = False) -> int:
             print(f"[build_native_dsp] Missing compiled DLL: {tmp_dll_path}", file=sys.stderr)
             return 1
 
+        staged_dll = DLL_OUTPUT.parent / f".nova_dsp_stage_{os.getpid()}.dll"
+        shutil.copyfile(tmp_dll_path, staged_dll)
         try:
-            os.replace(tmp_dll_path, DLL_OUTPUT)
+            os.replace(staged_dll, DLL_OUTPUT)
         except PermissionError:
             stale_name = f"nova_dsp_stale_{os.getpid()}.dll"
-            stale_path = Path(tempfile.gettempdir()) / stale_name
+            stale_path = DLL_OUTPUT.parent / stale_name
             try:
                 if stale_path.exists():
                     stale_path.unlink()
             except OSError:
-                stale_path = Path(tempfile.gettempdir()) / f"nova_dsp_stale_{os.getpid()}_{id(tmp)}.dll"
+                stale_path = DLL_OUTPUT.parent / f"nova_dsp_stale_{os.getpid()}_{id(tmp)}.dll"
             os.replace(DLL_OUTPUT, stale_path)
-            os.replace(tmp_dll_path, DLL_OUTPUT)
+            os.replace(staged_dll, DLL_OUTPUT)
 
     # Ensure zero .obj/.lib/.exp residue remains in core/bin/
     for ext in (".obj", ".lib", ".exp"):
