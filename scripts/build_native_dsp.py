@@ -162,13 +162,13 @@ def build_dll(quiet: bool = False) -> int:
             os.replace(staged_dll, DLL_OUTPUT)
         except PermissionError:
             stale_name = f"nova_dsp_stale_{os.getpid()}.dll"
-            stale_path = DLL_OUTPUT.parent / stale_name
+            stale_path = Path(tempfile.gettempdir()) / stale_name
             try:
                 if stale_path.exists():
                     stale_path.unlink()
             except OSError:
-                stale_path = DLL_OUTPUT.parent / f"nova_dsp_stale_{os.getpid()}_{id(tmp)}.dll"
-            os.replace(DLL_OUTPUT, stale_path)
+                stale_path = Path(tempfile.gettempdir()) / f"nova_dsp_stale_{os.getpid()}_{id(tmp)}.dll"
+            shutil.move(str(DLL_OUTPUT), str(stale_path))
             os.replace(staged_dll, DLL_OUTPUT)
 
     # Ensure zero .obj/.lib/.exp residue remains in core/bin/
