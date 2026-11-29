@@ -2,6 +2,18 @@
 
 **NovaDAW** est une station de travail audio numérique (DAW) open-source et modulaire conçue en **Python** et **PySide6 (Qt 6)**, inspirée de l'ergonomie de studio professionnelle. Elle combine un moteur audio temps réel **FP32 (32-bit Float)**, une console de mixage, des instruments et effets internes (`NovaSynth`, `Nova Drums`, `NovaEQ`, `NovaCompressor`), l'hébergement isolé de plugins externes **VST3 / VST2 (32 & 64 bits)**, ainsi qu'un serveur **Model Context Protocol (MCP)** pour composer et mixer en collaboration avec un agent IA.
 
+## NovaDAW en images
+
+[![NovaDAW avec l’arrangement du projet Orbites et l’éditeur piano roll](doc/screenshots/novadaw.png)](doc/screenshots/novadaw.png)
+
+| NovaSynth | Nova Drums |
+| --- | --- |
+| [![Éditeur NovaSynth avec boîtier en noyer et commandes de synthèse](doc/screenshots/novasynth.png)](doc/screenshots/novasynth.png) | [![Nova Drums avec kit acoustique interactif et commandes de mixage](doc/screenshots/nova-drums.png)](doc/screenshots/nova-drums.png) |
+
+**Clavier virtuel** · Jouez avec le clavier d’ordinateur et modulez les notes en direct avec les roues Pitch et Mod. Ouvrez-le avec `Ctrl+K`.
+
+[![Clavier virtuel vintage avec touches patinées et roues Pitch et Mod](doc/screenshots/clavier-virtuel.png)](doc/screenshots/clavier-virtuel.png)
+
 > [!NOTE]
 > **Logiciel Open-Source sous licence MIT** :
 > Le code source de NovaDAW est distribué librement sous la [**licence MIT**](LICENSE) : vous pouvez l'utiliser, le copier, le modifier et le redistribuer gratuitement (à des fins personnelles ou commerciales), sous réserve de conserver la mention de copyright et le texte de la licence MIT.
