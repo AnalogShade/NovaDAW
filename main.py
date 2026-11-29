@@ -5,11 +5,12 @@ import sys
 import os
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QIcon
+from core.paths import get_resource_path
 from ui.main_window import MainWindow
 
 
 def load_stylesheet(app: QApplication):
-    qss_path = os.path.join(os.path.dirname(__file__), "assets", "style.qss")
+    qss_path = str(get_resource_path("assets", "style.qss"))
     if os.path.exists(qss_path):
         with open(qss_path, "r", encoding="utf-8") as f:
             app.setStyleSheet(f.read())
@@ -29,7 +30,7 @@ def main():
     app.setOrganizationName("NovaDAW")
 
     # Définition de l'icône officielle Supernova
-    icon_path = os.path.join(os.path.dirname(__file__), "assets", "nova_icon.png")
+    icon_path = str(get_resource_path("assets", "nova_icon.png"))
     if os.path.exists(icon_path):
         app.setWindowIcon(QIcon(icon_path))
 

@@ -25,13 +25,12 @@ from PySide6.QtGui import (
     QLinearGradient, QPixmap
 )
 
+from core.paths import get_resource_path
 from plugins.vocal_glide.vocal_glide_plugin import VocalGlidePlugin
 
 
 def _asset_path(filename: str) -> str:
-    return os.path.abspath(
-        os.path.join(os.path.dirname(__file__), "..", "..", "assets", filename)
-    )
+    return str(get_resource_path("assets", filename))
 
 
 class VocalGlideHelpDialog(QDialog):

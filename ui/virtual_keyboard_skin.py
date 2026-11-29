@@ -6,10 +6,12 @@ from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import QLabel, QPushButton, QSizePolicy, QSlider
 
+from core.paths import get_resource_path
+
 
 class KeyboardMaterials:
     def __init__(self):
-        path = Path(__file__).resolve().parents[1] / "assets" / "virtual_keyboard" / "vintage-materials.png"
+        path = get_resource_path("assets", "virtual_keyboard", "vintage-materials.png")
         self.atlas = QPixmap(str(path))
 
     def paint(self, painter, rect, cell, radius=0, *, crop=(0.0, 0.0, 1.0, 1.0)):

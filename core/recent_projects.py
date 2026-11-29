@@ -12,7 +12,9 @@ import os
 import json
 from typing import List, Optional
 
-SETTINGS_FILE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "settings.json"))
+from core.paths import get_settings_file
+
+SETTINGS_FILE = str(get_settings_file())
 DEFAULT_MAX_RECENT_PROJECTS = 10
 
 

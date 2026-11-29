@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget,
 )
 
+from core.paths import get_resource_path
 from plugins.base import play_plugin_audition
 from plugins.piano.piano_dsp import ROOMS
 
@@ -14,7 +15,7 @@ from plugins.piano.piano_dsp import ROOMS
 class PianoArtwork(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        image = Path(__file__).resolve().parents[2] / "assets" / "nova_piano.jpg"
+        image = get_resource_path("assets", "nova_piano.jpg")
         self._photo = QPixmap(str(image))
         self.setMinimumHeight(265)
         layout = QVBoxLayout(self)

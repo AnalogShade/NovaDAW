@@ -17,6 +17,7 @@ from typing import Dict, Any, Optional, List, Tuple
 import numpy as np
 import soundfile as sf
 
+from core.paths import get_resource_path
 from plugins.base import BasePlugin
 from plugins.registry import register_plugin
 from plugins.drum_machine.drum_reverb import DrumReverb
@@ -260,12 +261,10 @@ class DrumMachinePlugin(BasePlugin):
 
     def get_sample_dirs(self) -> List[Path]:
         """Retourne les chemins candidats où chercher les fichiers audio WAV"""
-        here = Path(__file__).resolve().parent
-        root = here.parent.parent
         return [
-            here / "samples" / "default_kit",
-            root / "assets" / "drum_kits" / "default_kit",
-            root / "scratch",
+            get_resource_path("plugins", "drum_machine", "samples", "default_kit"),
+            get_resource_path("assets", "drum_kits", "default_kit"),
+            get_resource_path("scratch"),
         ]
 
     def get_available_samples_for_pad(self, pad_id: str) -> List[Dict[str, str]]:

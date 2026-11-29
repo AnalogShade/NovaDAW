@@ -19,6 +19,7 @@ from core.recent_projects import recent_projects_manager, RecentProjectsManager
 from core.audio_engine import AudioEngine
 from core.audio_importer import load_audio_file, QT_FILE_DIALOG_FILTER
 from core.hardware_manager import hardware_manager
+from core.paths import get_resource_path, get_recordings_dir
 from ui.transport_bar import TransportBar
 from ui.track_header import TrackHeaderWidget, AutomationHeaderWidget
 from ui.timeline_view import TimelineRuler, TimelineGrid
@@ -50,7 +51,7 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(960, 600)
 
         # Icône officielle Supernova
-        self.icon_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "assets", "nova_icon.png"))
+        self.icon_path = str(get_resource_path("assets", "nova_icon.png"))
         if os.path.exists(self.icon_path):
             self.setWindowIcon(QIcon(self.icon_path))
 
@@ -2005,7 +2006,7 @@ class MainWindow(QMainWindow):
         created_clips_count = 0
 
         # Dossier de sauvegarde des enregistrements
-        rec_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "recordings"))
+        rec_dir = str(get_recordings_dir())
         os.makedirs(rec_dir, exist_ok=True)
 
         for track in armed_tracks:

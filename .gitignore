@@ -38,8 +38,10 @@ MANIFEST
 # --- Compilateurs & Packaging (PyInstaller, cx_Freeze, Nuitka, etc.) ---
 *.manifest
 *.spec
+!NovaDAW.spec
 dist/
 build/
+installer/Output/
 
 # --- Environnements de développement & Éditeurs (IDE) ---
 .vscode/

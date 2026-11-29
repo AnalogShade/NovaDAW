@@ -1,0 +1,137 @@
+name: Release NovaDAW Installer
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Numéro de version à publier (ex: 1.0.0 — créera le tag v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-installer:
+    name: Build Windows Installer (PyInstaller + Inno Setup)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Build and verify native C11 DSP DLL
+        shell: pwsh
+        run: |
+          python scripts/build_native_dsp.py
+          if (-not (Test-Path "core/bin/vst2_bridge_x86.exe")) { throw "Missing vst2_bridge_x86.exe" }
+          if (-not (Test-Path "core/bin/vst3_bridge_x64.exe")) { throw "Missing vst3_bridge_x64.exe" }
+
+      - name: Run core sanity tests
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pytest tests/test_paths.py tests/test_preset_manager.py tests/test_native_dsp_fx.py tests/test_recent_projects.py -q
+
+      - name: Resolve release version and tag
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $raw = "${{ inputs.version }}".Trim()
+          } else {
+            $raw = "${{ github.ref_name }}".Trim()
+          }
+          $clean = $raw.TrimStart("v", "V")
+          if (-not $clean) {
+            throw "Invalid version string: '$raw'"
+          }
+          $tag = "v$clean"
+
+          # Inno Setup VersionInfoVersion expects X.Y.Z.W numeric format
+          if ($clean -match '^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?') {
+            $w = if ($Matches[4]) { $Matches[4] } else { "0" }
+            $numeric = "$($Matches[1]).$($Matches[2]).$($Matches[3]).$w"
+          } elseif ($clean -match '^(\d+)\.(\d+)$') {
+            $numeric = "$($Matches[1]).$($Matches[2]).0.0"
+          } else {
+            $numeric = "1.0.0.0"
+          }
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$clean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "numeric_version=$numeric" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Release tag: $tag | Version: $clean | Numeric: $numeric"
+
+      - name: Package NovaDAW with PyInstaller
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --clean NovaDAW.spec
+
+      - name: Verify packaged bundle layout
+        shell: pwsh
+        run: |
+          $required = @(
+            "dist/NovaDAW/NovaDAW.exe",
+            "dist/NovaDAW/_internal/assets/nova_icon.ico",
+            "dist/NovaDAW/_internal/assets/style.qss",
+            "dist/NovaDAW/_internal/core/bin/nova_dsp.dll",
+            "dist/NovaDAW/_internal/core/bin/vst2_bridge_x86.exe",
+            "dist/NovaDAW/_internal/core/bin/vst3_bridge_x64.exe",
+            "dist/NovaDAW/_internal/presets/novadaw.synth"
+          )
+          foreach ($item in $required) {
+            if (-not (Test-Path $item)) {
+              throw "Missing packaged item: $item"
+            }
+          }
+          Write-Host "All packaged bundle items verified."
+
+      - name: Build Windows installer with Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $candidate = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $candidate) {
+              $iscc = $candidate
+            } else {
+              choco install innosetup -y --no-progress
+              $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            }
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup compiler (ISCC.exe) not found."
+          }
+          & $iscc "/DMyAppVersion=${{ steps.meta.outputs.version }}" "/DMyAppNumericVersion=${{ steps.meta.outputs.numeric_version }}" "installer\NovaDAW.iss"
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC failed with exit code $LASTEXITCODE"
+          }
+          Get-ChildItem "installer/Output"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: NovaDAW ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+          files: |
+            installer/Output/NovaDAW-Setup-*.exe

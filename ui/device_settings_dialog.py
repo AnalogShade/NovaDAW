@@ -14,6 +14,7 @@ from PySide6.QtGui import QIcon, QFont, QColor
 
 from core.hardware_manager import hardware_manager
 from core.audio_engine import AudioEngine
+from core.paths import get_resource_path
 
 
 class DeviceSettingsDialog(QDialog):
@@ -28,7 +29,7 @@ class DeviceSettingsDialog(QDialog):
         self.resize(780, 640)
         self.setMinimumSize(700, 560)
 
-        icon_path = os.path.join(os.path.dirname(__file__), "..", "assets", "nova_icon.png")
+        icon_path = str(get_resource_path("assets", "nova_icon.png"))
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
 
@@ -121,7 +122,7 @@ class DeviceSettingsDialog(QDialog):
         header_layout.setContentsMargins(10, 8, 10, 8)
 
         lbl_logo = QLabel()
-        icon_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "assets", "nova_icon.png"))
+        icon_path = str(get_resource_path("assets", "nova_icon.png"))
         if os.path.exists(icon_path):
             from PySide6.QtGui import QPixmap
             lbl_logo.setPixmap(QPixmap(icon_path).scaled(32, 32, Qt.KeepAspectRatio, Qt.SmoothTransformation))

@@ -16,6 +16,8 @@ import shutil
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Union
 
+from core.paths import get_bundled_presets_dir, get_user_presets_dir
+
 
 class PresetInfo(dict):
     """
@@ -40,11 +42,14 @@ class PresetManager:
     def __init__(self, base_presets_dir: Optional[Union[str, Path]] = None, base_dir: Optional[Union[str, Path]] = None):
         target_dir = base_dir if base_dir is not None else base_presets_dir
         if target_dir is None:
-            # Emplacement par défaut dans le projet NovaDAW
-            project_root = Path(__file__).resolve().parent.parent
-            self.base_dir = project_root / "presets"
+            self.base_dir = get_user_presets_dir()
+            bundled_dir = get_bundled_presets_dir()
+            self.bundled_dir: Optional[Path] = (
+                bundled_dir if bundled_dir.resolve() != self.base_dir.resolve() else None
+            )
         else:
             self.base_dir = Path(target_dir)
+            self.bundled_dir = None
 
         self._ensure_base_directory()
 
@@ -60,6 +65,28 @@ class PresetManager:
         target_dir = self.base_dir / safe_type
         target_dir.mkdir(parents=True, exist_ok=True)
         return target_dir
+
+    def _iter_preset_dirs(self, plugin_type_id: str) -> List[Path]:
+        """Retourne les dossiers de presets à consulter (utilisateur puis embarqué en lecture seule)."""
+        dirs = [self.get_plugin_preset_dir(plugin_type_id)]
+        if self.bundled_dir is not None:
+            safe_type = re.sub(r'[^\w\.-]', '_', str(plugin_type_id).strip())
+            bundled_plugin_dir = self.bundled_dir / safe_type
+            if bundled_plugin_dir.is_dir():
+                dirs.append(bundled_plugin_dir)
+        return dirs
+
+    def _find_preset_file(self, plugin_type_id: str, preset_name: str) -> Optional[Path]:
+        """Recherche un fichier de preset par nom dans le dossier utilisateur puis embarqué."""
+        safe_name = self.sanitize_filename(preset_name)
+        for p_dir in self._iter_preset_dirs(plugin_type_id):
+            candidate = p_dir / f"{safe_name}.json"
+            if candidate.exists():
+                return candidate
+            for f in p_dir.glob("*.json"):
+                if f.stem.lower() == preset_name.lower():
+                    return f
+        return None
 
     def sanitize_filename(self, name: str) -> str:
         """Nettoie une chaîne pour en faire un nom de fichier valide."""
@@ -102,19 +129,19 @@ class PresetManager:
             except Exception:
                 pass
 
-        # 3. Vérifier dans le dossier presets/ si un fichier porte la mention d'auteur "NovaDAW Factory"
+        # 3. Vérifier dans les dossiers presets/ si un fichier porte la mention d'auteur "NovaDAW Factory"
         if type_id:
-            p_dir = self.get_plugin_preset_dir(type_id)
-            if p_dir.exists():
-                for f in p_dir.glob("*.json"):
-                    if f.stem.strip().lower() == clean:
-                        try:
-                            with open(f, "r", encoding="utf-8") as fp:
-                                data = json.load(fp)
-                            if "factory" in str(data.get("author", "")).lower() or data.get("is_factory", False):
-                                return True
-                        except Exception:
-                            pass
+            for p_dir in self._iter_preset_dirs(type_id):
+                if p_dir.exists():
+                    for f in p_dir.glob("*.json"):
+                        if f.stem.strip().lower() == clean:
+                            try:
+                                with open(f, "r", encoding="utf-8") as fp:
+                                    data = json.load(fp)
+                                if "factory" in str(data.get("author", "")).lower() or data.get("is_factory", False):
+                                    return True
+                            except Exception:
+                                pass
         return False
 
     def preset_exists(self, plugin_type_id: str, preset_name: str) -> bool:
@@ -154,30 +181,32 @@ class PresetManager:
             except Exception as e:
                 print(f"[PresetManager] Erreur lecture presets usine : {e}")
 
-        # 2. Presets utilisateur stockés sur disque
-        p_dir = self.get_plugin_preset_dir(plugin_type_id)
-        if p_dir.exists():
-            for f in sorted(p_dir.glob("*.json")):
-                p_name = f.stem
-                if p_name.lower() in seen_names:
-                    continue
-                try:
-                    with open(f, "r", encoding="utf-8") as fp:
-                        data = json.load(fp)
-                    display_name = data.get("name") or data.get("preset_name") or p_name
-                    is_factory_file = "factory" in str(data.get("author", "")).lower() or data.get("is_factory", False)
-                    results.append(PresetInfo({
-                        "name": display_name,
-                        "plugin_type_id": plugin_type_id,
-                        "is_factory": is_factory_file,
-                        "file_path": str(f),
-                        "created_at": data.get("created_at"),
-                        "author": data.get("author", "Utilisateur")
-                    }))
-                    seen_names.add(display_name.lower())
-                except Exception:
-                    # Fichier corrompu ou illisible ignoré
-                    pass
+        # 2. Presets utilisateur et presets usine JSON stockés sur disque
+        for p_dir in self._iter_preset_dirs(plugin_type_id):
+            if p_dir.exists():
+                for f in sorted(p_dir.glob("*.json")):
+                    p_name = f.stem
+                    if p_name.lower() in seen_names:
+                        continue
+                    try:
+                        with open(f, "r", encoding="utf-8") as fp:
+                            data = json.load(fp)
+                        display_name = data.get("name") or data.get("preset_name") or p_name
+                        if display_name.lower() in seen_names:
+                            continue
+                        is_factory_file = "factory" in str(data.get("author", "")).lower() or data.get("is_factory", False)
+                        results.append(PresetInfo({
+                            "name": display_name,
+                            "plugin_type_id": plugin_type_id,
+                            "is_factory": is_factory_file,
+                            "file_path": str(f),
+                            "created_at": data.get("created_at"),
+                            "author": data.get("author", "Utilisateur")
+                        }))
+                        seen_names.add(display_name.lower())
+                    except Exception:
+                        # Fichier corrompu ou illisible ignoré
+                        pass
 
         return results
 
@@ -281,24 +310,11 @@ class PresetManager:
         # 2. Vérifier si c'est un chemin de fichier direct
         p_path = Path(preset_name_or_path)
         if not p_path.exists() or not p_path.is_file():
-            # Chercher dans le dossier du plugin
             plugin_type_id = getattr(plugin, "plugin_type_id", "generic.plugin")
-            p_dir = self.get_plugin_preset_dir(plugin_type_id)
-            safe_name = self.sanitize_filename(preset_name_or_path)
-            candidate = p_dir / f"{safe_name}.json"
-            if candidate.exists():
-                p_path = candidate
-            else:
-                # Recherche insensible à la casse
-                found = None
-                for f in p_dir.glob("*.json"):
-                    if f.stem.lower() == preset_name_or_path.lower():
-                        found = f
-                        break
-                if found:
-                    p_path = found
-                else:
-                    return False
+            found = self._find_preset_file(plugin_type_id, preset_name_or_path)
+            if not found:
+                return False
+            p_path = found
 
         try:
             with open(p_path, "r", encoding="utf-8") as fp:
@@ -362,18 +378,11 @@ class PresetManager:
             # export_preset(plugin_type_id, preset_name, export_target_path)
             plugin_type_id = str(plugin_or_type)
             preset_name = preset_name_or_file_path
-            p_dir = self.get_plugin_preset_dir(plugin_type_id)
-            safe_name = self.sanitize_filename(preset_name)
-            src_file = p_dir / f"{safe_name}.json"
-            if not src_file.exists():
-                for f in p_dir.glob("*.json"):
-                    if f.stem.lower() == preset_name.lower():
-                        src_file = f
-                        break
+            src_file = self._find_preset_file(plugin_type_id, preset_name)
 
             target = Path(export_target_path)
             target.parent.mkdir(parents=True, exist_ok=True)
-            if src_file.exists():
+            if src_file is not None and src_file.exists():
                 shutil.copy2(src_file, target)
                 return str(target)
             else:

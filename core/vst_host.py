@@ -777,8 +777,8 @@ class VST2Plugin64:
 # ============================================================================
 
 def _get_bridge_exe(filename: str) -> str:
-    base_dir = os.path.dirname(os.path.abspath(__file__))
-    return os.path.join(base_dir, "bin", filename)
+    from core.paths import get_resource_path
+    return str(get_resource_path("core", "bin", filename))
 
 
 class _SubprocessBridgePlugin:

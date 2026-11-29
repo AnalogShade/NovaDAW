@@ -11,8 +11,10 @@ import os
 from pathlib import Path
 from typing import Optional
 
+from core.paths import get_resource_path
+
 EXPECTED_ABI_VERSION = 1
-DLL_PATH = Path(__file__).resolve().parent / "bin" / "nova_dsp.dll"
+DLL_PATH = get_resource_path("core", "bin", "nova_dsp.dll")
 
 c_float_p = ctypes.POINTER(ctypes.c_float)
 c_double_p = ctypes.POINTER(ctypes.c_double)

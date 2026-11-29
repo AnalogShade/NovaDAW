@@ -9,13 +9,14 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from core.paths import get_resource_path
 from plugins.guitar_amp.amp_plugin import NovaGuitarAmpPlugin
 
 
 class AmpGrille(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        path = Path(__file__).resolve().parents[2] / "assets" / "nova_guitar_amp_grille.jpg"
+        path = get_resource_path("assets", "nova_guitar_amp_grille.jpg")
         self._photo = QPixmap(str(path))
         self.setMinimumHeight(192)
 

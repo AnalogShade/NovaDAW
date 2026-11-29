@@ -25,7 +25,9 @@ try:
 except ImportError:
     HAS_SOUNDDEVICE = False
 
-SETTINGS_FILE = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "settings.json"))
+from core.paths import get_settings_file
+
+SETTINGS_FILE = str(get_settings_file())
 
 
 class HardwareManager:
@@ -86,6 +88,9 @@ class HardwareManager:
                     pass
             current_on_disk.update(self.settings)
             self.settings = current_on_disk
+            parent_dir = os.path.dirname(SETTINGS_FILE)
+            if parent_dir:
+                os.makedirs(parent_dir, exist_ok=True)
             with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
                 json.dump(self.settings, f, indent=2, ensure_ascii=False)
             return True

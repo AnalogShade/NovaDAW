@@ -8,8 +8,9 @@ from PySide6.QtCore import QPointF, QRectF, QSettings, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QDial, QWidget
 
+from core.paths import get_resource_path
 
-_MATERIALS = Path(__file__).resolve().parents[2] / "assets" / "novasynth"
+_MATERIALS = get_resource_path("assets", "novasynth")
 SKIN_SETTING = "NovaSynth/appearance"
 
 

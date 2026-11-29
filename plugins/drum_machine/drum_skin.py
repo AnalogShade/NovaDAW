@@ -11,10 +11,11 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QLabel, QPushButton, QSlider, QStyle, QStyleOptionSlider, QWidget,
 )
 
+from core.paths import get_resource_path
 from plugins.drum_machine.drum_plugin import DrumPad
 
 
-ART_DIR = Path(__file__).resolve().parents[2] / "assets" / "nova_drums"
+ART_DIR = get_resource_path("assets", "nova_drums")
 FACE_SIZE = QSize(1536, 1024)
 KIT_RECT = QRect(14, 96, 1048, 749)
 IVORY = "#f1e5ce"
