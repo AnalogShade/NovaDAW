@@ -44,6 +44,7 @@ class SynthRenderContext:
     def __init__(self, sample_rate):
         self.sample_rate = sample_rate
         self.voice_svfs = {}
+        self.live_oscillators = {}
         self.end_beat = None
         self.has_input = False
         self.delay = None
@@ -55,6 +56,7 @@ class SynthRenderContext:
 
     def reset(self):
         self.voice_svfs.clear()
+        self.live_oscillators.clear()
         self.end_beat = None
         self.has_input = False
         if self.delay is not None:

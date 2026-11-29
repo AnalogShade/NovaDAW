@@ -68,6 +68,38 @@ def test_live_release_keeps_original_channel(engine, monkeypatch):
     assert [m[0][0] for m in engine._live_midi_queue[t.id]] == [0x91, 0x81]
 
 
+def test_live_wheels_reach_routed_vst_on_source_channel(engine, monkeypatch):
+    monkeypatch.delenv("NOVADAW_SILENT_TESTS")
+    engine._stream = SimpleNamespace(active=True, stop=lambda: None, close=lambda: None)
+    vst_a = Track(plugin_path="a.vst3")
+    vst_b = Track(plugin_path="b.vst3", midi_channel=3)
+    source = Track(midi_channel=8, synth_route_track_id=vst_a.id)
+    engine.project = Project(tracks=[source, vst_a, vst_b])
+    received = {vst_a.id: [], vst_b.id: []}
+
+    def plugin_for(track):
+        def render(messages, frames, sample_rate, out):
+            received[track.id].extend(m[0] for m in messages)
+            out.fill(0)
+            return True
+        return SimpleNamespace(is_instrument=True, _shm=object(), render_live_block=render)
+
+    monkeypatch.setattr(engine, "get_track_plugin", plugin_for)
+    engine.start_live_note(60, track=source)
+    engine.set_live_pitch_bend(-8192, track=source)
+    engine.set_live_pitch_bend(8191, track=source)
+    engine.set_live_modulation(64, track=source)
+    engine.set_live_modulation(25, track=vst_b)
+    out = np.zeros((64, 2), dtype=np.float32)
+    engine._render_live_vst_direct(64, out)
+    engine._render_live_vst_direct(64, out)
+    assert received[vst_a.id] == [bytes([0x97, 60, 100]), bytes([0xE7, 127, 127]), bytes([0xB7, 1, 64])]
+    assert received[vst_b.id] == [bytes([0xB2, 1, 25])]
+    engine.set_live_pitch_bend(0, track=source)
+    engine._render_live_vst_direct(64, out)
+    assert received[vst_a.id][-1] == bytes([0xE7, 0, 64])
+
+
 def test_mcp_validation_cache_and_summary(engine):
     p = Project.create_empty()
     t = Track()

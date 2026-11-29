@@ -8,14 +8,15 @@ import sys
 import threading
 from typing import Optional, Dict, Set
 from PySide6.QtWidgets import (
-    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QFrame, QSizePolicy, QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox
+    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QMenu,
+    QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox
 )
 from PySide6.QtCore import Qt, Signal, QObject, QEvent, QRectF
-from PySide6.QtGui import QPainter, QColor, QPen, QBrush, QFont
+from PySide6.QtGui import QPainter, QColor, QEventPoint, QFont, QKeySequence, QShortcut
 
 from core.audio_engine import AudioEngine
 from core.project import Track
+from ui.virtual_keyboard_skin import KeyboardButton, KeyboardMaterials, KeyboardWheel, TrackLabel, shade
 
 
 # Noms des notes pour affichage
@@ -127,14 +128,17 @@ class VirtualPianoVisualWidget(QWidget):
         (15, "P", 8),   # D#+1 (après touche blanche index 8)
     ]
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, materials=None):
         super().__init__(parent)
+        self.materials = materials or KeyboardMaterials()
         self.base_pitch = 48  # C3 par défaut
         self.active_pitches: Set[int] = set()
         self.mouse_active_pitch: Optional[int] = None
+        self.touch_pitches: Dict[int, int] = {}
         self.setFixedHeight(140)
         self.setMinimumWidth(560)
         self.setMouseTracking(True)
+        self.setAttribute(Qt.WA_AcceptTouchEvents)
 
     def set_base_pitch(self, pitch: int):
         self.base_pitch = int(pitch)
@@ -150,6 +154,48 @@ class VirtualPianoVisualWidget(QWidget):
     def clear_active_pitches(self):
         self.active_pitches.clear()
         self.update()
+
+    def _pointer_pitches(self):
+        pitches = set(self.touch_pitches.values())
+        if self.mouse_active_pitch is not None:
+            pitches.add(self.mouse_active_pitch)
+        return pitches
+
+    def _sync_pointer_pitches(self, previous):
+        current = self._pointer_pitches()
+        if previous != current:
+            self.update()
+        for pitch in previous - current:
+            self.note_released.emit(pitch)
+        for pitch in current - previous:
+            self.note_pressed.emit(pitch)
+
+    def release_pointers(self):
+        previous = self._pointer_pitches()
+        self.mouse_active_pitch = None
+        self.touch_pitches.clear()
+        self._sync_pointer_pitches(previous)
+
+    def event(self, event):
+        kind = event.type()
+        if kind in (QEvent.Type.TouchBegin, QEvent.Type.TouchUpdate, QEvent.Type.TouchEnd, QEvent.Type.TouchCancel):
+            previous = self._pointer_pitches()
+            if kind in (QEvent.Type.TouchEnd, QEvent.Type.TouchCancel):
+                self.touch_pitches.clear()
+            else:
+                for point in event.points():
+                    pitch = self._pitch_at_pos(point.position().x(), point.position().y())
+                    if pitch is None or point.state() == QEventPoint.State.Released:
+                        self.touch_pitches.pop(point.id(), None)
+                    else:
+                        self.touch_pitches[point.id()] = pitch
+            self._sync_pointer_pitches(previous)
+            return True
+        if kind == QEvent.Type.UngrabMouse and self.mouse_active_pitch is not None:
+            previous = self._pointer_pitches()
+            self.mouse_active_pitch = None
+            self._sync_pointer_pitches(previous)
+        return super().event(event)
 
     def _get_key_geometries(self):
         w = self.width()
@@ -187,108 +233,64 @@ class VirtualPianoVisualWidget(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
-            p = self._pitch_at_pos(event.position().x(), event.position().y())
-            if p is not None:
-                self.mouse_active_pitch = p
-                self.set_pitch_active(p, True)
-                self.note_pressed.emit(p)
+            previous = self._pointer_pitches()
+            self.mouse_active_pitch = self._pitch_at_pos(event.position().x(), event.position().y())
+            self._sync_pointer_pitches(previous)
 
     def mouseMoveEvent(self, event):
         if event.buttons() & Qt.LeftButton:
-            p = self._pitch_at_pos(event.position().x(), event.position().y())
-            if p != self.mouse_active_pitch:
-                if self.mouse_active_pitch is not None:
-                    self.set_pitch_active(self.mouse_active_pitch, False)
-                    self.note_released.emit(self.mouse_active_pitch)
-                self.mouse_active_pitch = p
-                if p is not None:
-                    self.set_pitch_active(p, True)
-                    self.note_pressed.emit(p)
+            previous = self._pointer_pitches()
+            self.mouse_active_pitch = self._pitch_at_pos(event.position().x(), event.position().y())
+            self._sync_pointer_pitches(previous)
 
     def mouseReleaseEvent(self, event):
-        if self.mouse_active_pitch is not None:
-            p = self.mouse_active_pitch
+        if event.button() == Qt.LeftButton:
+            previous = self._pointer_pitches()
             self.mouse_active_pitch = None
-            self.set_pitch_active(p, False)
-            self.note_released.emit(p)
+            self._sync_pointer_pitches(previous)
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-
+        painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        painter.fillRect(self.rect(), QColor("#19110d"))
         white_geoms, black_geoms = self._get_key_geometries()
+        active = self.active_pitches | self._pointer_pitches()
+        for i, (pitch, label, rect) in enumerate(white_geoms):
+            outer = rect.adjusted(0.6, 0, -0.6, -1)
+            face = outer.adjusted(1, 2 if pitch in active else 0, -1, -6)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#a78c63"))
+            painter.drawRoundedRect(outer, 3, 3)
+            self.materials.paint(painter, face, 0, 3, crop=(0.02 + (i * 0.13) % 0.62, 0.03, 0.31, 0.94))
+            shade(painter, face, 3, ((0, "#9a312011"), (0.35, "#0b512900"), (0.92, "#30fff5d3"), (1, "#7afff5d3")))
+            if pitch in active:
+                shade(painter, face, 3, ((0.48, "#32d57d32"), (1, "#b6f79539")))
+            self._draw_key_label(painter, face, label, pitch, black=False, active=pitch in active)
 
-        # 1. Dessin des touches blanches
-        for pitch, key_lbl, rect in white_geoms:
-            is_active = pitch in self.active_pitches
-            if is_active:
-                bg = QColor("#38bdf8")
-                border = QColor("#0284c7")
-                txt_main = QColor("#082f49")
-                txt_note = QColor("#ffffff")
-            else:
-                bg = QColor("#f1f5f9")
-                border = QColor("#cbd5e1")
-                txt_main = QColor("#0f172a")
-                txt_note = QColor("#64748b")
+        painter.fillRect(QRectF(0, 0, self.width(), 4), QColor("#61292b"))
+        for i, (pitch, label, rect) in enumerate(black_geoms):
+            drop = 2 if pitch in active else 0
+            outer = rect.adjusted(0, 0, 0, drop)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor("#15100e"))
+            painter.drawRoundedRect(outer.adjusted(-1, 0, 2, 4), 4, 4)
+            painter.setBrush(QColor("#4a3930"))
+            painter.drawRoundedRect(outer, 4, 4)
+            face = outer.adjusted(3, 0, -3, -6)
+            self.materials.paint(painter, face, 1, 3, crop=(0.04 + (i * 0.15) % 0.58, 0.02, 0.34, 0.94))
+            shade(painter, face, 3, ((0, "#c419110b"), (0.42, "#20ac8965"), (1, "#362a1b10")))
+            if pitch in active:
+                shade(painter, face, 3, ((0.40, "#36c96826"), (1, "#a29c4825")))
+            self._draw_key_label(painter, face, label, pitch, black=True, active=pitch in active)
 
-            painter.setBrush(QBrush(bg))
-            painter.setPen(QPen(border, 1.5))
-            painter.drawRoundedRect(rect.adjusted(1, 0, -1, -1), 4, 4)
-
-            # Lettre du clavier d'ordinateur (au bas de la touche)
-            painter.setFont(QFont("Segoe UI", 11, QFont.Bold))
-            painter.setPen(txt_main)
-            painter.drawText(
-                QRectF(rect.x(), rect.bottom() - 44, rect.width(), 22),
-                Qt.AlignCenter,
-                key_lbl
-            )
-
-            # Nom de la note musicale (ex: C3, D3)
-            painter.setFont(QFont("Segoe UI", 8, QFont.Bold))
-            painter.setPen(txt_note)
-            painter.drawText(
-                QRectF(rect.x(), rect.bottom() - 20, rect.width(), 16),
-                Qt.AlignCenter,
-                pitch_to_name(pitch)
-            )
-
-        # 2. Dessin des touches noires (au premier plan)
-        for pitch, key_lbl, rect in black_geoms:
-            is_active = pitch in self.active_pitches
-            if is_active:
-                bg = QColor("#00f0ff")
-                border = QColor("#38bdf8")
-                txt_main = QColor("#082f49")
-                txt_note = QColor("#082f49")
-            else:
-                bg = QColor("#1e2230")
-                border = QColor("#0f1118")
-                txt_main = QColor("#38bdf8")
-                txt_note = QColor("#94a3b8")
-
-            painter.setBrush(QBrush(bg))
-            painter.setPen(QPen(border, 1.2))
-            painter.drawRoundedRect(rect, 3, 3)
-
-            # Lettre du clavier d'ordinateur (au milieu bas de la touche noire)
-            painter.setFont(QFont("Segoe UI", 9, QFont.Bold))
-            painter.setPen(txt_main)
-            painter.drawText(
-                QRectF(rect.x(), rect.bottom() - 32, rect.width(), 16),
-                Qt.AlignCenter,
-                key_lbl
-            )
-
-            # Nom de la note (ex: C#3)
-            painter.setFont(QFont("Segoe UI", 7, QFont.Bold))
-            painter.setPen(txt_note)
-            painter.drawText(
-                QRectF(rect.x(), rect.bottom() - 15, rect.width(), 14),
-                Qt.AlignCenter,
-                pitch_to_name(pitch)
-            )
+    @staticmethod
+    def _draw_key_label(painter, face, label, pitch, black, active):
+        painter.setFont(QFont("Segoe UI", 10 if black else 12, QFont.Bold))
+        painter.setPen(QColor(("#ffdb9d" if active else "#fff0d9") if black else "#322619"))
+        painter.drawText(QRectF(face.x(), face.bottom() - 36, face.width(), 20), Qt.AlignCenter, label)
+        painter.setFont(QFont("Segoe UI", 8, QFont.DemiBold))
+        painter.setPen(QColor("#e3bf94" if black else "#65513a"))
+        painter.drawText(QRectF(face.x(), face.bottom() - 16, face.width(), 14), Qt.AlignCenter, pitch_to_name(pitch))
 
 
 class MusicalTypingEventFilter(QObject):
@@ -392,54 +394,35 @@ class VirtualKeyboardDialog(QDialog):
         self._is_active = False
         self.base_pitch = 48  # C3 par défaut
         self.velocity = 100   # Vélocité par défaut
+        self.mod_destination = "auto"
         self.held_keys_pitches: Dict[int, int] = {}  # key_code -> pitch
         self._fast_key_lock = threading.Lock()
         self._fast_held_pitches: Dict[int, int] = {}
 
-        self.setWindowTitle("🎹 Clavier Musical Virtuel (Musical Typing) — [Ctrl+K]")
+        self.materials = KeyboardMaterials()
+        self.setWindowTitle("Clavier musical virtuel — Ctrl+K")
         self.setWindowFlags(Qt.Tool | Qt.WindowStaysOnTopHint | Qt.WindowTitleHint | Qt.WindowCloseButtonHint)
-        self.resize(820, 250)
-        self.setMinimumSize(800, 236)
-
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setStyleSheet("""
-            QDialog {
-                background-color: #12141c;
-                border: 1px solid #232736;
-                border-radius: 8px;
-            }
             QLabel {
-                color: #e2e8f0;
-                font-family: 'Segoe UI', sans-serif;
-            }
-            QPushButton {
-                background-color: #1e2230;
-                color: #e2e8f0;
-                border: 1px solid #333a4e;
-                border-radius: 4px;
-                padding: 4px 10px;
+                background: transparent;
+                color: #ead6b8;
+                font-family: 'Segoe UI';
                 font-size: 11px;
+            }
+            QLabel[readout="true"] {
+                background-color: #19130e;
+                border: 1px solid #634b36;
+                border-radius: 4px;
+                color: #ffc184;
+                font-family: Consolas;
+                font-size: 12px;
                 font-weight: bold;
             }
-            QPushButton:hover {
-                background-color: #282e42;
-                border-color: #38bdf8;
-                color: #ffffff;
-            }
-            QPushButton#btn_accent {
-                background-color: #0284c7;
-                color: #ffffff;
-                border-color: #38bdf8;
-            }
-            QPushButton#btn_accent:hover {
-                background-color: #0369a1;
-            }
         """)
-
         self._init_ui()
-        # Garantit qu'aucun bouton du bas (Octave / Vélocité / Fermer) ne soit tronqué à l'ouverture
-        min_hint = self.minimumSizeHint()
-        self.setMinimumSize(max(800, min_hint.width()), max(236, min_hint.height()))
-        self.resize(max(820, min_hint.width() + 20), max(250, min_hint.height() + 14))
+        self.setMinimumSize(800, 236)
+        self.resize(854, 238)
 
         # Filtre d'événement global (activé dynamiquement lors de l'activation)
         self.event_filter = MusicalTypingEventFilter(self)
@@ -565,111 +548,160 @@ class VirtualKeyboardDialog(QDialog):
         else:
             self.handle_key_release(key_code)
 
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        rect = QRectF(self.rect())
+        self.materials.paint(painter, rect, 2)
+        shade(painter, rect, 0, ((0.0, "#60160d08"), (0.5, "#8c130d09"), (1.0, "#99190d08")))
+        self.materials.paint(painter, QRectF(0, 0, 8, rect.height()), 3, crop=(0.1, 0.02, 0.15, 0.96))
+        self.materials.paint(painter, QRectF(rect.width() - 8, 0, 8, rect.height()), 3, crop=(0.6, 0.02, 0.15, 0.96))
+        painter.fillRect(QRectF(8, 0, rect.width() - 16, 1), QColor("#84644b"))
+
     def _init_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(19, 11, 19, 10)
+        layout.setSpacing(8)
 
-        # 1. Barre supérieure : Statut & Info Piste
         top_bar = QHBoxLayout()
-        top_bar.setSpacing(10)
-
-        self.lbl_title = QLabel("🎹 CLAVIER MUSICAL VIRTUEL")
-        self.lbl_title.setStyleSheet("font-size: 13px; font-weight: bold; color: #38bdf8; letter-spacing: 0.5px;")
+        top_bar.setSpacing(15)
+        self.lbl_title = QLabel("CLAVIER VIRTUEL")
+        self.lbl_title.setStyleSheet("font-size: 15px; font-weight: bold; color: #ffdfb3; letter-spacing: 1px;")
         top_bar.addWidget(self.lbl_title)
-
-        self.lbl_track = QLabel("Piste : Aucune piste sélectionnée")
-        self.lbl_track.setStyleSheet("font-size: 11px; color: #94a3b8; font-weight: bold;")
-        top_bar.addWidget(self.lbl_track, stretch=1)
-
-        self.lbl_hint = QLabel("💡 Astuce : [Ctrl+K] pour activer/masquer")
-        self.lbl_hint.setStyleSheet("font-size: 10px; color: #64748b; font-style: italic;")
+        self.lbl_track = TrackLabel()
+        self.lbl_track.setStyleSheet("color: #e1ba88;")
+        top_bar.addWidget(self.lbl_track, 1)
+        self.lbl_hint = QLabel("Ctrl+K")
+        self.lbl_hint.setStyleSheet("color: #d5bca2; font-family: Consolas;")
+        self.lbl_hint.setToolTip("Afficher ou masquer le clavier virtuel")
         top_bar.addWidget(self.lbl_hint)
-
         layout.addLayout(top_bar)
 
-        # 2. Clavier visuel interactif
-        self.piano_widget = VirtualPianoVisualWidget(self)
+        keys_row = QHBoxLayout()
+        keys_row.setSpacing(0)
+        self.pitch_wheel = KeyboardWheel(self.materials, spring=True, parent=self)
+        self.mod_wheel = KeyboardWheel(self.materials, spring=False, parent=self)
+        self.pitch_wheel.valueChanged.connect(self._set_pitch_bend)
+        self.mod_wheel.valueChanged.connect(self._set_modulation)
+        self.mod_wheel.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.mod_wheel.customContextMenuRequested.connect(self._show_modulation_menu)
+        keys_row.addWidget(self.pitch_wheel)
+        keys_row.addWidget(self.mod_wheel)
+        keys_row.addSpacing(8)
+        self.piano_widget = VirtualPianoVisualWidget(self, self.materials)
         self.piano_widget.set_base_pitch(self.base_pitch)
         self.piano_widget.note_pressed.connect(self._play_note)
         self.piano_widget.note_released.connect(self._stop_note)
-        layout.addWidget(self.piano_widget)
+        keys_row.addWidget(self.piano_widget, 1)
+        layout.addLayout(keys_row)
 
-        # 3. Barre inférieure : Commandes d'Octave & Vélocité
         bottom_bar = QHBoxLayout()
-        bottom_bar.setSpacing(8)
-
-        # Boutons Octave
-        lbl_oct = QLabel("Octave :")
-        lbl_oct.setStyleSheet("font-size: 11px; color: #94a3b8;")
-        bottom_bar.addWidget(lbl_oct)
-
-        self.btn_oct_down = QPushButton("◀ Octave - [Z]")
-        self.btn_oct_down.clicked.connect(self.octave_down)
-        bottom_bar.addWidget(self.btn_oct_down)
-
-        self.lbl_oct_val = QLabel(f"C{self.base_pitch // 12 - 1} ({self.base_pitch})")
-        self.lbl_oct_val.setStyleSheet("font-size: 12px; font-weight: bold; color: #00f0ff; min-width: 65px; text-align: center;")
-        bottom_bar.addWidget(self.lbl_oct_val)
-
-        self.btn_oct_up = QPushButton("Octave + [X] ▶")
-        self.btn_oct_up.clicked.connect(self.octave_up)
-        bottom_bar.addWidget(self.btn_oct_up)
-
-        bottom_bar.addSpacing(16)
-
-        # Boutons Vélocité
-        lbl_vel = QLabel("Vélocité :")
-        lbl_vel.setStyleSheet("font-size: 11px; color: #94a3b8;")
-        bottom_bar.addWidget(lbl_vel)
-
-        self.btn_vel_down = QPushButton("◀ Vélocité - [C]")
-        self.btn_vel_down.clicked.connect(self.velocity_down)
-        bottom_bar.addWidget(self.btn_vel_down)
-
-        self.lbl_vel_val = QLabel(str(self.velocity))
-        self.lbl_vel_val.setStyleSheet("font-size: 12px; font-weight: bold; color: #f59e0b; min-width: 35px; text-align: center;")
-        bottom_bar.addWidget(self.lbl_vel_val)
-
-        self.btn_vel_up = QPushButton("Vélocité + [V] ▶")
-        self.btn_vel_up.clicked.connect(self.velocity_up)
-        bottom_bar.addWidget(self.btn_vel_up)
-
+        bottom_bar.setSpacing(7)
+        self.btn_oct_down, self.lbl_oct_val, self.btn_oct_up = self._add_stepper(
+            bottom_bar, "Octave", f"{pitch_to_name(self.base_pitch)} · {self.base_pitch}",
+            "Z", self.octave_down, "X", self.octave_up,
+        )
+        bottom_bar.addSpacing(14)
+        self.btn_vel_down, self.lbl_vel_val, self.btn_vel_up = self._add_stepper(
+            bottom_bar, "Vélocité", str(self.velocity), "C", self.velocity_down, "V", self.velocity_up,
+        )
         bottom_bar.addStretch()
-
-        self.btn_close = QPushButton("✕ Fermer [Ctrl+K]")
+        self.btn_close = KeyboardButton("Fermer", self.materials, self)
+        self.btn_close.setFixedWidth(82)
+        self.btn_close.setToolTip("Masquer le clavier virtuel (Ctrl+K)")
         self.btn_close.clicked.connect(lambda: self.set_musical_typing_active(False))
         bottom_bar.addWidget(self.btn_close)
-
-        from PySide6.QtGui import QShortcut, QKeySequence
-        self._sc_toggle = QShortcut(QKeySequence("Ctrl+K"), self)
-        self._sc_toggle.activated.connect(lambda: self.set_musical_typing_active(False))
-
         layout.addLayout(bottom_bar)
 
+        self._sc_toggle = QShortcut(QKeySequence("Ctrl+K"), self)
+        self._sc_toggle.activated.connect(lambda: self.set_musical_typing_active(False))
+        self.set_active_track(None)
+
+    def _add_stepper(self, layout, label, value, down_key, down, up_key, up):
+        layout.addWidget(QLabel(label))
+        decrease = KeyboardButton(f"−  {down_key}", self.materials, self)
+        decrease.setAccessibleName(f"Diminuer : {label}")
+        decrease.setToolTip(f"Diminuer : {label} ({down_key})")
+        decrease.clicked.connect(down)
+        layout.addWidget(decrease)
+        display = QLabel(value)
+        display.setProperty("readout", True)
+        display.setAlignment(Qt.AlignCenter)
+        display.setFixedSize(68, 25)
+        layout.addWidget(display)
+        increase = KeyboardButton(f"+  {up_key}", self.materials, self)
+        increase.setAccessibleName(f"Augmenter : {label}")
+        increase.setToolTip(f"Augmenter : {label} ({up_key})")
+        increase.clicked.connect(up)
+        layout.addWidget(increase)
+        return decrease, display, increase
+
     def set_active_track(self, track: Optional[Track]):
-        self.current_track = track
+        if self.current_track is not track:
+            self._release_all_held_notes()
+            self._reset_wheels()
+            self.current_track = track
         if track:
-            plugin_name = track.plugin_name or ("Synthé Interne" if track.track_type == "midi" else "Piste Audio")
-            self.lbl_track.setText(f"Piste : [{track.name}] ➔ {plugin_name} ✅")
-            self.lbl_track.setStyleSheet("font-size: 11px; color: #38bdf8; font-weight: bold;")
+            instrument_track = self._instrument_track()
+            plugin_name = instrument_track.plugin_name or ("Synthé interne" if track.track_type == "midi" else "Piste audio")
+            description = f"Piste · {track.name}  →  {plugin_name}"
         else:
-            self.lbl_track.setText("Piste : Aucune piste sélectionnée")
-            self.lbl_track.setStyleSheet("font-size: 11px; color: #94a3b8; font-weight: bold;")
+            description = "Aucune piste sélectionnée"
+        self.lbl_track.setToolTip(description)
+        self.lbl_track.setText(description)
+
+    def _instrument_track(self):
+        track = self.current_track
+        project = getattr(self.audio_engine, "project", None)
+        route = getattr(track, "synth_route_track_id", None)
+        return (project.get_track(route) or track) if project and route else track
+
+    def _set_pitch_bend(self, value):
+        if self.audio_engine:
+            self.audio_engine.set_live_pitch_bend(value, track=self.current_track)
+
+    def _set_modulation(self, value):
+        if self.audio_engine:
+            self.audio_engine.set_live_modulation(value, track=self.current_track, destination=self.mod_destination)
+
+    def _show_modulation_menu(self, point):
+        menu = QMenu(self)
+        menu.addAction("Remettre la modulation à zéro", lambda: self.mod_wheel.setValue(0))
+        target = self._instrument_track()
+        if getattr(target, "plugin_path", None) == "novadaw.synth" or any(
+            getattr(plugin, "plugin_type_id", None) == "novadaw.synth" for plugin in getattr(target, "plugins", ())
+        ):
+            destinations = menu.addMenu("Destination dans NovaSynth")
+            for name, label in (("auto", "Automatique (LFO du preset)"), ("pitch", "Vibrato"),
+                                ("cutoff", "Filtre"), ("amp", "Trémolo")):
+                action = destinations.addAction(label)
+                action.setCheckable(True)
+                action.setChecked(self.mod_destination == name)
+                action.triggered.connect(lambda checked=False, key=name: self._set_mod_destination(key))
+        menu.exec(self.mod_wheel.mapToGlobal(point))
+
+    def _set_mod_destination(self, destination):
+        self.mod_destination = destination
+        self._set_modulation(self.mod_wheel.value())
+
+    def _reset_wheels(self):
+        self.pitch_wheel.cancel_drag()
+        self.mod_wheel.cancel_drag()
+        self.mod_wheel.setValue(0)
 
     def octave_down(self):
         if self.base_pitch > 12:
             self._release_all_held_notes()
             self.base_pitch -= 12
             self.piano_widget.set_base_pitch(self.base_pitch)
-            self.lbl_oct_val.setText(f"C{self.base_pitch // 12 - 1} ({self.base_pitch})")
+            self.lbl_oct_val.setText(f"{pitch_to_name(self.base_pitch)} · {self.base_pitch}")
 
     def octave_up(self):
         if self.base_pitch < 96:
             self._release_all_held_notes()
             self.base_pitch += 12
             self.piano_widget.set_base_pitch(self.base_pitch)
-            self.lbl_oct_val.setText(f"C{self.base_pitch // 12 - 1} ({self.base_pitch})")
+            self.lbl_oct_val.setText(f"{pitch_to_name(self.base_pitch)} · {self.base_pitch}")
 
     def velocity_down(self):
         self.velocity = max(20, self.velocity - 15)
@@ -704,6 +736,7 @@ class VirtualKeyboardDialog(QDialog):
                 self._stop_note(pitch, min_gate_sec=0.0)
                 self.piano_widget.set_pitch_active(pitch, False)
         self.held_keys_pitches.clear()
+        self.piano_widget.release_pointers()
         self.piano_widget.clear_active_pitches()
 
     def handle_key_press(self, key_code: int) -> bool:
@@ -770,6 +803,7 @@ class VirtualKeyboardDialog(QDialog):
             self.visibility_toggled.emit(True)
         else:
             self._release_all_held_notes()
+            self._reset_wheels()
             if app and self._filter_installed:
                 try:
                     app.removeEventFilter(self.event_filter)
@@ -788,6 +822,7 @@ class VirtualKeyboardDialog(QDialog):
     def hideEvent(self, event):
         if not self.isVisible():
             self._release_all_held_notes()
+            self._reset_wheels()
         super().hideEvent(event)
 
     def closeEvent(self, event):

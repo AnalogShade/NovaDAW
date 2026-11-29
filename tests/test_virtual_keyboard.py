@@ -91,6 +91,130 @@ def test_virtual_keyboard_octave_and_velocity_shift(app):
     engine.close()
 
 
+def test_wheel_drag_while_playing_and_reset_on_track_change(app):
+    from unittest.mock import Mock
+    from PySide6.QtCore import QPoint
+    from PySide6.QtTest import QTest
+
+    engine = Mock()
+    track = Track(name="Lead", plugin_path="novadaw.synth")
+    dialog = VirtualKeyboardDialog(engine)
+    dialog.set_active_track(track)
+    dialog.show()
+    app.processEvents()
+    assert (dialog.width(), dialog.height()) == (854, 238)
+    try:
+        QTest.keyPress(dialog, Qt.Key_A)
+        engine.start_live_note.assert_called_once_with(48, velocity=100, track=track)
+        pitch = dialog.pitch_wheel
+        QTest.mousePress(pitch, Qt.LeftButton, pos=QPoint(20, 75))
+        QTest.mouseMove(pitch, QPoint(20, 28))
+        assert pitch.value() > 0
+        engine.set_live_pitch_bend.assert_called_with(pitch.value(), track=track)
+        assert dialog.held_keys_pitches[Qt.Key_A] == 48
+        engine.stop_live_note.assert_not_called()
+        QTest.mouseRelease(pitch, Qt.LeftButton, pos=QPoint(20, 28))
+        assert pitch.value() == 0
+        engine.set_live_pitch_bend.assert_called_with(0, track=track)
+
+        mod = dialog.mod_wheel
+        QTest.mousePress(mod, Qt.LeftButton, pos=QPoint(20, 75))
+        QTest.mouseMove(mod, QPoint(20, 30))
+        QTest.mouseRelease(mod, Qt.LeftButton, pos=QPoint(20, 30))
+        assert mod.value() > 0
+        dialog._set_mod_destination("cutoff")
+        engine.set_live_modulation.assert_called_with(mod.value(), track=track, destination="cutoff")
+        dialog.set_active_track(Track(name="Autre piste"))
+        assert mod.value() == 0
+        engine.set_live_modulation.assert_called_with(0, track=track, destination="cutoff")
+        engine.stop_live_note.assert_called_once_with(48, track=track, min_gate_sec=0.0)
+    finally:
+        dialog.close()
+
+
+def test_touchscreen_keeps_piano_note_held_when_pitch_finger_releases(app):
+    from unittest.mock import Mock
+    from PySide6.QtCore import QPoint
+    from PySide6.QtGui import QInputDevice
+    from PySide6.QtTest import QTest
+
+    engine = Mock()
+    dialog = VirtualKeyboardDialog(engine)
+    dialog.show()
+    app.processEvents()
+    try:
+        device = QTest.createTouchDevice(QInputDevice.DeviceType.TouchScreen)
+        touch = QTest.touchEvent(dialog, device, autoCommit=False)
+        key = QPoint(30, 120)
+        wheel_center = QPoint(20, 76)
+        wheel_top = QPoint(20, 26)
+        piano, pitch = dialog.piano_widget, dialog.pitch_wheel
+        touch.press(0, key, piano).press(1, wheel_center, pitch).commit()
+        touch.stationary(0).move(1, wheel_top, pitch).commit()
+        engine.start_live_note.assert_called_once_with(48, velocity=100, track=None)
+        assert pitch.value() > 0
+        touch.stationary(0).release(1, wheel_top, pitch).commit()
+        assert pitch.value() == 0
+        engine.stop_live_note.assert_not_called()
+        touch.release(0, key, piano).commit()
+        engine.stop_live_note.assert_called_once_with(48, track=None, min_gate_sec=None)
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize("use_novasynth", [False, True])
+def test_pitch_wheel_bends_an_existing_voice(monkeypatch, use_novasynth):
+    from types import SimpleNamespace
+    import numpy as np
+    from plugins.synth.synth_plugin import NovaSynthPlugin, SynthLayer
+
+    engine = AudioEngine(sample_rate=16000, block_size=256)
+    monkeypatch.delenv("NOVADAW_SILENT_TESTS")
+    engine._stream = SimpleNamespace(active=True)
+    track = Track()
+    if use_novasynth:
+        synth = NovaSynthPlugin()
+        synth.layers = [SynthLayer(waveform="sine")]
+        track.plugin_path = synth.plugin_type_id
+        track.plugins.append(synth)
+
+    def render():
+        blocks = []
+        for _ in range(20):
+            start, end, grouped = engine._flush_and_advance_live_native(256)
+            block, _ = engine._render_track_live_native_audio(track.id, track, grouped[track.id], start, end, 256)
+            blocks.append(block[:, 0])
+        return np.concatenate(blocks)[1024:]
+
+    def peak(signal):
+        return np.fft.rfftfreq(len(signal), 1 / engine.sample_rate)[np.abs(np.fft.rfft(signal)).argmax()]
+
+    try:
+        engine.start_live_note(69, track=track)
+        original_voice_id = engine._live_native_notes[0]["live_id"]
+        assert peak(render()) == pytest.approx(440.0, abs=5.0)
+        engine.set_live_pitch_bend(8191, track=track)
+        assert peak(render()) == pytest.approx(493.88, abs=5.0)
+        engine.set_live_pitch_bend(0, track=track)
+        unmodulated = render()
+        assert peak(unmodulated) == pytest.approx(440.0, abs=5.0)
+        if use_novasynth:
+            layer = synth.layers[0]
+            layer.lfo_enabled = True
+            layer.lfo_target = "amp"
+            layer.lfo_rate = 5.2
+            engine.set_live_modulation(127, track=track)
+            modulated = render()
+            block_rms = np.sqrt(np.mean(modulated.reshape(-1, 256) ** 2, axis=1))
+            unmodulated_rms = np.sqrt(np.mean(unmodulated.reshape(-1, 256) ** 2, axis=1))
+            assert np.ptp(block_rms) > np.ptp(unmodulated_rms) + 0.02
+            assert layer.lfo_depth == 0.0
+        assert engine._live_native_notes[0]["live_id"] == original_voice_id
+    finally:
+        engine._stream = None
+        engine.close()
+
+
 def test_main_window_musical_typing_toggle(app):
     from ui.main_window import MainWindow
 

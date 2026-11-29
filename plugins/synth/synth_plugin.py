@@ -56,6 +56,18 @@ _LFO_TARGET_MAP = {
 }
 
 
+def _lfo_signal(waveform, phase):
+    if waveform == "sine":
+        return np.sin(2.0 * np.pi * phase)
+    if waveform == "triangle":
+        return 2.0 * np.abs(2.0 * (phase - np.floor(phase + 0.5))) - 1.0
+    if waveform == "saw":
+        return 2.0 * phase - 1.0
+    if waveform == "square":
+        return np.where(phase < 0.5, 1.0, -1.0)
+    return np.random.uniform(-1.0, 1.0, len(phase))
+
+
 class SynthLayer:
     """Représente une couche sonore individuelle (Oscillateur + Filtre + ADSR + LFO + Bus)"""
     def __init__(
@@ -1296,6 +1308,7 @@ class NovaSynthPlugin(BasePlugin):
         for note, note_start_sec, note_off_sec, note_start_b, note_dur_b in active_candidates:
             pitch = getattr(note, "pitch", 60)
             vel = getattr(note, "velocity", 100) / 127.0
+            live_wheels = getattr(note, "_live_wheels", None)
 
             t_start_rel = slice_start_sec - note_start_sec
             t_end_rel = slice_end_sec - note_start_sec
@@ -1320,6 +1333,7 @@ class NovaSynthPlugin(BasePlugin):
                 lfo_wave_id = _LFO_WAVE_MAP.get(layer.lfo_waveform, -1)
                 if (
                     use_native_layer
+                    and live_wheels is None
                     and wave_lower != "noise"
                     and (not layer.lfo_enabled or layer.lfo_depth <= 0.01 or lfo_wave_id >= 0)
                 ):
@@ -1413,32 +1427,52 @@ class NovaSynthPlugin(BasePlugin):
                     )
                     mod_cutoff = (f_env * layer.filter_env_amount * 3.5).astype(np.float32)
 
-                # Modulation LFO
+                # Apply the patch LFO and add wheel depth to the selected destination in the live context.
+                lfo_mods = {}
+                lfo_val = None
                 if layer.lfo_enabled and layer.lfo_depth > 0.01:
-                    t_vec = np.linspace(slice_start_sec, slice_end_sec, frames, endpoint=False)
-                    lfo_phase = (t_vec * layer.lfo_rate) % 1.0
-                    if layer.lfo_waveform == "sine":
-                        lfo_val = np.sin(2.0 * np.pi * lfo_phase)
-                    elif layer.lfo_waveform == "triangle":
-                        lfo_val = 2.0 * np.abs(2.0 * (lfo_phase - np.floor(lfo_phase + 0.5))) - 1.0
-                    elif layer.lfo_waveform == "saw":
-                        lfo_val = 2.0 * lfo_phase - 1.0
-                    elif layer.lfo_waveform == "square":
-                        lfo_val = np.where(lfo_phase < 0.5, 1.0, -1.0)
-                    else:
-                        lfo_val = np.random.uniform(-1.0, 1.0, frames)
-
-                    lfo_mod = lfo_val * layer.lfo_depth
-
-                    if layer.lfo_target == "cutoff":
-                        if mod_cutoff is None:
-                            mod_cutoff = (lfo_mod * 2.0).astype(np.float32)
+                    lfo_phase = ((slice_start_sec + t_base) * layer.lfo_rate) % 1.0
+                    lfo_val = _lfo_signal(layer.lfo_waveform, lfo_phase)
+                    lfo_mods[layer.lfo_target] = lfo_val * layer.lfo_depth
+                if live_wheels is not None:
+                    bend, wheel_depth, destination = live_wheels
+                    if wheel_depth:
+                        if destination == "auto":
+                            destination = layer.lfo_target if layer.lfo_enabled else "pitch"
+                        if layer.lfo_enabled:
+                            if lfo_val is None:
+                                lfo_phase = ((slice_start_sec + t_base) * layer.lfo_rate) % 1.0
+                                lfo_val = _lfo_signal(layer.lfo_waveform, lfo_phase)
                         else:
-                            mod_cutoff += (lfo_mod * 2.0).astype(np.float32)
-                    elif layer.lfo_target == "pitch":
-                        freq *= float(2.0 ** (np.mean(lfo_mod) * 0.25))
-                    elif layer.lfo_target == "amp":
-                        amp_env *= np.clip(1.0 + lfo_mod * 0.5, 0.0, 1.5)
+                            lfo_val = np.sin(2.0 * np.pi * 5.2 * (slice_start_sec + t_base))
+                        depth = 0.15 if destination == "pitch" else 0.55
+                        lfo_mods[destination] = lfo_mods.get(destination, 0.0) + lfo_val * wheel_depth * depth
+
+                if "cutoff" in lfo_mods:
+                    cutoff_mod = (lfo_mods["cutoff"] * 2.0).astype(np.float32)
+                    mod_cutoff = cutoff_mod if mod_cutoff is None else mod_cutoff + cutoff_mod
+                if "amp" in lfo_mods:
+                    amp_env *= np.clip(1.0 + lfo_mods["amp"] * 0.5, 0.0, 1.5)
+
+                osc_time = t_note
+                pulse_width = layer.pulse_width
+                pan = layer.pan
+                if live_wheels is not None:
+                    # Integrate frequency so wheel motion keeps phase continuous across audio blocks.
+                    # Use the base frequency for the oscillator's anti-alias filter.
+                    osc_start, prev_bend = context.live_oscillators.get(voice_key, (t_start_rel, bend))
+                    bend_ramp = prev_bend + (bend - prev_bend) * t_base * (sample_rate / frames)
+                    pitch_exponent = bend_ramp / 12.0 + lfo_mods.get("pitch", 0.0) * 0.25
+                    time_steps = np.exp2(pitch_exponent) / sample_rate
+                    next_times = osc_start + np.cumsum(time_steps)
+                    osc_time = next_times - time_steps
+                    context.live_oscillators[voice_key] = (float(next_times[-1]), bend)
+                    if "pan" in lfo_mods:
+                        pan = np.clip(pan + lfo_mods["pan"] * 0.5, -1.0, 1.0)
+                    if "pwm" in lfo_mods:
+                        pulse_width += float(np.mean(lfo_mods["pwm"])) * 0.25
+                elif "pitch" in lfo_mods:
+                    freq *= float(2.0 ** (np.mean(lfo_mods["pitch"]) * 0.25))
 
                 # 3. Synthèse de l'oscillateur avec continuité temporelle et de phase
                 raw_osc = generate_oscillator(
@@ -1447,13 +1481,13 @@ class NovaSynthPlugin(BasePlugin):
                     num_samples=frames,
                     sample_rate=sample_rate,
                     phase_offset=0.0,
-                    pulse_width=layer.pulse_width,
+                    pulse_width=pulse_width,
                     fm_ratio=layer.fm_ratio,
                     fm_depth=layer.fm_depth,
                     unison_detune=layer.unison_detune,
                     unison_spread=layer.unison_spread,
                     time_offset=t_start_rel,
-                    t_vec=t_note
+                    t_vec=osc_time
                 )
 
                 # 4. Traitement par le filtre State-Variable continu (sans clics inter-blocs)
@@ -1473,9 +1507,8 @@ class NovaSynthPlugin(BasePlugin):
 
                 # 5. Application de l'enveloppe, du volume et du panoramique
                 vol = layer.volume * vel
-                p = layer.pan
-                gain_l = float(np.sqrt(0.5 * (1.0 - p))) * vol
-                gain_r = float(np.sqrt(0.5 * (1.0 + p))) * vol
+                gain_l = np.sqrt(0.5 * (1.0 - pan)) * vol
+                gain_r = np.sqrt(0.5 * (1.0 + pan)) * vol
 
                 voice_out_l = filtered[:, 0] * amp_env * gain_l
                 voice_out_r = filtered[:, 1] * amp_env * gain_r
@@ -1492,6 +1525,7 @@ class NovaSynthPlugin(BasePlugin):
             stale_keys = [k for k in list(voice_svf_dict.keys()) if k not in active_keys]
             for sk in stale_keys:
                 voice_svf_dict.pop(sk, None)
+                context.live_oscillators.pop(sk, None)
 
         context.has_input = context.has_input or bool(buses)
         if not context.has_input:

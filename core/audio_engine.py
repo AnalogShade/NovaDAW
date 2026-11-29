@@ -192,6 +192,8 @@ class AudioEngine:
         self._live_stream_chunks: List[Dict[str, Any]] = []
         self._live_midi_lock = threading.Lock()
         self._live_midi_queue: Dict[str, List[tuple[bytes, float]]] = {}
+        self._live_pending_tracks: Dict[str, Track] = {}
+        self._live_controllers: Dict[tuple[str, int], tuple[int, int, str]] = {}
         self._vst_midi_channels: Dict[str, int] = {}
         self._live_scheduled_note_offs: List[tuple[float, str, int, int]] = []
         self._live_active_notes: Dict[tuple[str, int], Dict[str, Any]] = {}
@@ -403,6 +405,13 @@ class AudioEngine:
     def set_project(self, project: Project):
         self._cache_closed = False
         self.is_playing = False
+        with self._live_midi_lock:
+            self._live_midi_queue.clear()
+            self._live_pending_tracks.clear()
+            self._live_controllers.clear()
+            self._live_active_notes.clear()
+            self._live_scheduled_note_offs.clear()
+            self._live_active_track = None
         from core.plugin_manager import global_plugin_manager
         global_plugin_manager.restore_states(project.plugin_states)
         global_plugin_manager.current_project = project
@@ -1089,6 +1098,67 @@ class AudioEngine:
         )
         self._live_vst_thread.start()
 
+    def _live_target_track(self, track: Optional[Track]) -> Optional[Track]:
+        route = getattr(track, "synth_route_track_id", None)
+        return (self.project.get_track(route) or track) if route and self.project else track
+
+    def set_live_pitch_bend(self, value: int, track: Optional[Track] = None):
+        """Set a signed 14-bit pitch bend for the virtual keyboard's MIDI channel."""
+        self._set_live_controller(track, pitch=max(-8192, min(8191, int(value))))
+
+    def set_live_modulation(self, value: int, track: Optional[Track] = None, *, destination: str = "auto"):
+        """Set modulation wheel (MIDI CC 1) on the virtual keyboard's MIDI channel."""
+        self._set_live_controller(track, modulation=max(0, min(127, int(value))), destination=destination)
+
+    @staticmethod
+    def _pitch_bend_message(channel: int, pitch: int) -> bytes:
+        unsigned = pitch + 8192
+        return bytes([0xE0 | channel, unsigned & 0x7F, unsigned >> 7])
+
+    def _set_live_controller(self, track, *, pitch=None, modulation=None, destination=None):
+        target = self._live_target_track(track)
+        channel = self._midi_status(0, track)
+        key = (target.id if target else "", channel)
+        plugin_path = getattr(target, "plugin_path", None)
+        vst = self.get_track_plugin(target) if plugin_path and not plugin_path.startswith("novadaw.") else None
+        midi = (self._pitch_bend_message(channel, pitch) if pitch is not None
+                else bytes([0xB0 | channel, 1, modulation]))
+        with self._live_midi_lock:
+            old_pitch, old_modulation, old_destination = self._live_controllers.get(key, (0, 0, "auto"))
+            state = (old_pitch if pitch is None else pitch, old_modulation if modulation is None else modulation,
+                     old_destination if destination is None else destination)
+            if state[:2] == (0, 0):
+                self._live_controllers.pop(key, None)
+            else:
+                self._live_controllers[key] = state
+            if not self._can_render_vst_offline(vst):
+                return
+            queue = self._live_midi_queue.setdefault(target.id, [])
+            self._live_pending_tracks[target.id] = target
+            # Keep the latest value of a drag when several updates land in one audio block.
+            controller_bytes = 1 if pitch is not None else 2
+            if queue and queue[-1][0][:controller_bytes] == midi[:controller_bytes]:
+                queue[-1] = (midi, 0.0)
+            else:
+                queue.append((midi, 0.0))
+        if not (hasattr(vst, "render_live_block") and getattr(vst, "_shm", None) is not None):
+            self._ensure_live_vst_streamer()
+            self._live_vst_event.set()
+
+    def _pending_live_vst_track(self):
+        """Called under the MIDI lock. Keep each queued message on its own track."""
+        return next(iter(self._live_pending_tracks.values()), self._live_active_track)
+
+    def _take_live_midi(self, track_id):
+        """Called under the MIDI lock when the instrument for track_id is rendering."""
+        self._live_pending_tracks.pop(track_id, None)
+        return self._live_midi_queue.pop(track_id, [])
+
+    def _live_note_controls(self, note):
+        key = note["track_id"], note.get("channel", 0)
+        pitch, mod, destination = self._live_controllers.get(key, (0, 0, "auto"))
+        return pitch * (2.0 / 8192), mod / 127.0, destination
+
     def start_live_note(self, pitch: int, velocity: int = 100, track: Optional[Track] = None):
         """
         Démarre immédiatement une note en direct (Note-On maintenu sans limite de temps).
@@ -1104,11 +1174,7 @@ class AudioEngine:
             self.preview_note(pitch, duration_sec=0.35, velocity=velocity, track=track)
             return
 
-        target_track = track
-        if track and getattr(track, "synth_route_track_id", None) and self.project:
-            routed = self.project.get_track(track.synth_route_track_id)
-            if routed:
-                target_track = routed
+        target_track = self._live_target_track(track)
 
         native_inst = self.get_native_instrument(target_track) if target_track else None
         if native_inst is None and target_track and target_track.plugin_path:
@@ -1129,10 +1195,17 @@ class AudioEngine:
                         if not (item[1] == target_track.id and item[2] == pitch)
                     ]
                     q = self._live_midi_queue.setdefault(target_track.id, [])
+                    self._live_pending_tracks[target_track.id] = target_track
                     if (target_track.id, pitch) in self._live_active_notes:
                         q.append((bytes([0x80 | self._live_active_notes[(target_track.id, pitch)].get("channel", 0), pitch, 0]), 0.0))
+                    channel = self._midi_status(0, track)
+                    bend, modulation, _ = self._live_controllers.get((target_track.id, channel), (0, 0, "auto"))
+                    if bend:
+                        q.append((self._pitch_bend_message(channel, bend), 0.0))
+                    if modulation:
+                        q.append((bytes([0xB0 | channel, 1, modulation]), 0.0))
                     self._live_active_notes[(target_track.id, pitch)] = {
-                        "channel": self._midi_status(0, track),
+                        "channel": channel,
                         "press_time": now,
                         "start_beat": self.current_beat,
                         "velocity": vel,
@@ -1181,6 +1254,7 @@ class AudioEngine:
                 "live_id": note_id,
                 "track": target_track,
                 "track_id": tid,
+                "channel": self._midi_status(0, track),
                 "record_track": track,
                 "native_inst": native_inst,
                 "bus_idx": bus_idx,
@@ -1213,6 +1287,9 @@ class AudioEngine:
             for rel_ts, tid, p, channel in self._live_scheduled_note_offs:
                 if now >= rel_ts:
                     self._live_midi_queue.setdefault(tid, []).append((bytes([0x80 | channel, p, 0]), 0.0))
+                    target = self.project.get_track(tid) if self.project else self._live_active_track
+                    if target is not None and target.id == tid:
+                        self._live_pending_tracks[tid] = target
                     self._live_tail_until = max(self._live_tail_until, now + 4.0)
                 else:
                     still_waiting.append((rel_ts, tid, p, channel))
@@ -1225,11 +1302,7 @@ class AudioEngine:
         """
         now = time.time()
         gate_sec = 0.35 if min_gate_sec is None else max(0.0, float(min_gate_sec))
-        target_track = track
-        if track and getattr(track, "synth_route_track_id", None) and self.project:
-            routed = self.project.get_track(track.synth_route_track_id)
-            if routed:
-                target_track = routed
+        target_track = self._live_target_track(track)
 
         if target_track:
             note_info = None
@@ -1244,6 +1317,7 @@ class AudioEngine:
                     else:
                         q = self._live_midi_queue.setdefault(target_track.id, [])
                         q.append((bytes([0x80 | note_info.get("channel", 0), int(pitch), 0]), 0.0))
+                        self._live_pending_tracks[target_track.id] = target_track
                         self._live_tail_until = max(self._live_tail_until, now + 4.0)
             if note_info is not None:
                 if not self._live_direct_active:
@@ -1392,10 +1466,18 @@ class AudioEngine:
                 continue
             start_s = int(n["env_sample"])
             t = (start_s + idx) / sr_f
-            freq = midi_to_freq(int(n["pitch"]))
-            sine = np.sin(2.0 * np.pi * freq * t)
-            saw = 0.5 * (2.0 * (t * freq - np.floor(0.5 + t * freq)))
-            sub = 0.3 * np.sin(2.0 * np.pi * (freq * 0.5) * t)
+            bend, mod, _ = self._live_note_controls(n)
+            previous_bend = n.get("osc_bend", bend)
+            bend_ramp = previous_bend + (bend - previous_bend) * idx / frames
+            semitones = bend_ramp + mod * 0.45 * np.sin(2.0 * np.pi * 5.2 * t)
+            step = midi_to_freq(n["pitch"] + semitones) / sr_f
+            end_cycles = n.get("osc_cycles", 0.0) + np.cumsum(step)
+            cycles = end_cycles - step
+            n["osc_bend"] = bend
+            n["osc_cycles"] = float(end_cycles[-1] % 2.0)
+            sine = np.sin(2.0 * np.pi * cycles)
+            saw = cycles - np.floor(0.5 + cycles)
+            sub = 0.3 * np.sin(np.pi * cycles)
             sig = 0.6 * sine + 0.3 * saw + 0.2 * sub
 
             s_pos = start_s + idx
@@ -1547,6 +1629,8 @@ class AudioEngine:
             ), native_inst
 
         if ptype == "novadaw.synth":
+            for note, live in zip(note_objs, notes):
+                note._live_wheels = self._live_note_controls(live)
             ctx_key = ("synth", tid)
             owner, context = self._live_native_contexts.get(ctx_key, (None, None))
             if owner is not native_inst or context.sample_rate != self.sample_rate:
@@ -1760,7 +1844,7 @@ class AudioEngine:
         with self._live_midi_lock:
             has_active_notes = bool(self._live_active_notes) or bool(self._live_scheduled_note_offs)
             has_pending_midi = any(bool(events) for events in self._live_midi_queue.values())
-            active_track = self._live_active_track
+            active_track = self._pending_live_vst_track()
             tail_active = (now < self._live_tail_until) or (self._live_last_audible_time > 0.0 and (now - self._live_last_audible_time < 1.2))
 
         open_editor_plugin = None
@@ -1787,10 +1871,13 @@ class AudioEngine:
         vst_plugin = None
         if target_track is not None:
             vst_plugin = self.get_track_plugin(target_track)
-        if vst_plugin is None and open_editor_plugin is not None:
+        if vst_plugin is None and (target_track is None or target_track is open_editor_track):
             vst_plugin = open_editor_plugin
 
         if not self._can_render_vst_offline(vst_plugin):
+            if target_track is not None:
+                with self._live_midi_lock:
+                    self._take_live_midi(target_track.id)
             self._live_direct_active = False
             return True
 
@@ -1802,12 +1889,9 @@ class AudioEngine:
 
         self._live_direct_active = True
         midi_msgs: List[tuple[bytes, float]] = []
-        with self._live_midi_lock:
-            if target_track and target_track.id in self._live_midi_queue:
-                midi_msgs = list(self._live_midi_queue.pop(target_track.id, []))
-            elif self._live_midi_queue:
-                for tid in list(self._live_midi_queue.keys()):
-                    midi_msgs.extend(self._live_midi_queue.pop(tid, []))
+        if target_track is not None:
+            with self._live_midi_lock:
+                midi_msgs = self._take_live_midi(target_track.id)
 
         if self._live_vst_buf is None or self._live_vst_buf.shape != (frames, 2):
             self._live_vst_buf = np.zeros((frames, 2), dtype=np.float32)
@@ -1878,7 +1962,7 @@ class AudioEngine:
                         has_pending_midi = True
                         if any((ev[0][0] & 0xF0) == 0x90 and ev[0][2] > 0 for ev in events):
                             has_note_on = True
-                active_track = self._live_active_track
+                active_track = self._pending_live_vst_track()
                 tail_active = (now < self._live_tail_until) or (now - last_audible_time < 1.2)
 
             open_editor_plugin = None
@@ -1907,7 +1991,7 @@ class AudioEngine:
             vst_plugin = None
             if target_track is not None:
                 vst_plugin = self.get_track_plugin(target_track)
-            if vst_plugin is None and open_editor_plugin is not None:
+            if vst_plugin is None and (target_track is None or target_track is open_editor_track):
                 vst_plugin = open_editor_plugin
 
             if not self._can_render_vst_offline(vst_plugin):
@@ -1940,12 +2024,9 @@ class AudioEngine:
                 continue
 
             midi_msgs: List[tuple[bytes, float]] = []
-            with self._live_midi_lock:
-                if target_track and target_track.id in self._live_midi_queue:
-                    midi_msgs = list(self._live_midi_queue.pop(target_track.id, []))
-                elif self._live_midi_queue:
-                    for tid in list(self._live_midi_queue.keys()):
-                        midi_msgs.extend(self._live_midi_queue.pop(tid, []))
+            if target_track is not None:
+                with self._live_midi_lock:
+                    midi_msgs = self._take_live_midi(target_track.id)
 
             dur_sec = chunk_frames / float(self.sample_rate)
             try:
@@ -4473,7 +4554,7 @@ class AudioEngine:
                                 has_notes = True
 
                     with self._live_midi_lock:
-                        live_evs = self._live_midi_queue.pop(track.id, None)
+                        live_evs = self._take_live_midi(track.id)
                         if live_evs:
                             midi_messages.extend(live_evs)
                             has_notes = True
