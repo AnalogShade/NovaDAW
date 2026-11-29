@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QMessageBox, QFileDialog, QFrame, QAbstractItemView,
     QComboBox, QInputDialog
 )
-from PySide6.QtCore import Qt, Signal, QTimer, QThread, QEvent
+from PySide6.QtCore import Qt, Signal, QTimer, QThread, QEvent, QSize
 from PySide6.QtGui import QColor
 
 from core.preset_manager import global_preset_manager
@@ -374,8 +374,6 @@ class NativePluginDialog(QDialog):
         elif getattr(plugin, "plugin_type_id", "") == "novadaw.vocal_glide":
             self.resize(860, 640)
             self.setMinimumSize(800, 560)
-        elif getattr(plugin, "plugin_type_id", "") == "novadaw.drum_machine":
-            self.resize(820, 680)
         elif getattr(plugin, "plugin_type_id", "") == "novadaw.synth":
             self.resize(1080, 750)
             self.setMinimumSize(980, 660)
@@ -395,9 +393,89 @@ class NativePluginDialog(QDialog):
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(4)
 
-        # -------------------------------------------------------------
-        # Barre d'outils native universelle de Presets pour tous les plugins
-        # -------------------------------------------------------------
+        is_drums = getattr(plugin, "plugin_type_id", "") == "novadaw.drum_machine"
+        if is_drums:
+            self.editor = plugin.create_editor(self)
+            self.editor.connect_host_preset_bar()
+            self.preset_bar = self.editor.preset_container
+            self.combo_presets = self.editor.combo_preset
+            (
+                self.btn_save_preset, self.btn_import_preset,
+                self.btn_export_preset, self.btn_delete_preset,
+            ) = self.editor.preset_buttons
+            layout.setContentsMargins(0, 0, 0, 0)
+            hint = self.editor.sizeHint()
+            available = self.screen().availableGeometry().size() - QSize(32, 60)
+            scale = min(1.0, available.width() / hint.width(), available.height() / hint.height())
+            self.resize(hint * scale)
+        else:
+            preset_labels = self._build_preset_bar(layout)
+            self.editor = plugin.create_editor(self)
+        self._bind_preset_controls()
+        if self.editor:
+            layout.addWidget(self.editor)
+            # Masquer tout conteneur interne de presets redondant (NovaSynth, etc.)
+            # pour n'avoir qu'une seule barre de presets claire, propre et officielle au sommet
+            internal_bar = getattr(self.editor, "preset_container", None)
+            if internal_bar is not None and internal_bar is not self.preset_bar:
+                internal_bar.hide()
+            appearance_button = getattr(self.editor, "appearance_button", None)
+            if appearance_button is not None and not is_drums:
+                lbl_badge, lbl_cat, lbl_p = preset_labels
+                bar_layout = self.preset_bar.layout()
+                bar_layout.setContentsMargins(10, 2, 10, 2)
+                bar_layout.addWidget(appearance_button)
+                appearance_button.setMinimumHeight(29)
+                lbl_badge.setObjectName("synth_brand")
+                for label in (lbl_badge, lbl_cat, lbl_p):
+                    label.setStyleSheet("")
+                lbl_cat.setObjectName("synth_caption")
+                lbl_p.setObjectName("synth_caption")
+                for button, role, icon, label in (
+                    (self.btn_save_preset, "preset-save", "save", "Enregistrer"),
+                    (self.btn_import_preset, "preset-import", "import", "Importer…"),
+                    (self.btn_export_preset, "preset-export", "export", "Exporter…"),
+                    (self.btn_delete_preset, "delete", "delete", ""),
+                ):
+                    button.setProperty("synthArt", role)
+                    button.setProperty("synthGlyph", icon)
+                    button.setText(label)
+                    button.setMinimumHeight(29)
+                self.btn_delete_preset.setAccessibleName("Supprimer le preset")
+                self.btn_delete_preset.setProperty("synthCompact", True)
+                self.btn_delete_preset.setFixedWidth(29)
+                self.combo_presets.setMinimumWidth(195)
+                self.combo_presets.setMaximumWidth(285)
+                self.combo_presets.setMinimumHeight(28)
+                self.editor.set_preset_bar(self.preset_bar)
+            p = parent
+            while p and not hasattr(p, "_on_track_mixer_changed"):
+                p = p.parent() if hasattr(p, "parent") else None
+            if p is None:
+                p = _find_main_window(parent)
+            if p and hasattr(p, "_on_track_mixer_changed") and hasattr(self.editor, "track_mixer_changed"):
+                self.editor.track_mixer_changed.connect(p._on_track_mixer_changed)
+            if p and hasattr(p, "_on_track_selected") and hasattr(self.editor, "track_selected"):
+                self.editor.track_selected.connect(p._on_track_selected)
+            if p and hasattr(p, "_on_track_deleted") and hasattr(self.editor, "track_deleted"):
+                self.editor.track_deleted.connect(p._on_track_deleted)
+            if p and hasattr(p, "_on_master_vol_changed") and hasattr(self.editor, "master_volume_changed"):
+                self.editor.master_volume_changed.connect(lambda v: p._on_master_vol_changed(v, origin="mixer"))
+            if p and hasattr(p, "show_master_fx_rack") and hasattr(self.editor, "master_fx_requested"):
+                self.editor.master_fx_requested.connect(p.show_master_fx_rack)
+
+        # Raccourci pour basculer le clavier musical virtuel même depuis la fenêtre du plugin
+        from PySide6.QtGui import QShortcut, QKeySequence
+        self.shortcut_musical_typing = QShortcut(QKeySequence("Ctrl+K"), self)
+        self.shortcut_musical_typing.activated.connect(self._toggle_musical_typing)
+
+        # Remplir la liste des presets
+        self._populate_presets()
+        if is_drums:
+            self.editor.setFocus(Qt.OtherFocusReason)
+
+    def _build_preset_bar(self, layout):
+        plugin = self.plugin
         self.preset_bar = QFrame()
         self.preset_bar.setObjectName("native_plugin_preset_bar")
         self.preset_bar.setStyleSheet("""
@@ -484,102 +562,47 @@ class NativePluginDialog(QDialog):
         bar_layout.addWidget(lbl_p)
 
         self.combo_presets = QComboBox()
-        self.combo_presets.currentIndexChanged.connect(self._on_preset_changed)
         bar_layout.addWidget(self.combo_presets)
 
         # Bouton Sauvegarder
         self.btn_save_preset = QPushButton("💾 Enregistrer")
         self.btn_save_preset.setObjectName("btn_save")
-        self.btn_save_preset.setToolTip("Enregistrer les réglages actuels en tant que preset")
-        self.btn_save_preset.clicked.connect(self._on_save_preset_clicked)
         bar_layout.addWidget(self.btn_save_preset)
 
         # Bouton Importer
         self.btn_import_preset = QPushButton("📂 Importer...")
-        self.btn_import_preset.setToolTip("Importer un preset depuis un fichier .json ou .ndpreset")
-        self.btn_import_preset.clicked.connect(self._on_import_preset_clicked)
         bar_layout.addWidget(self.btn_import_preset)
 
         # Bouton Exporter
         self.btn_export_preset = QPushButton("📤 Exporter...")
-        self.btn_export_preset.setToolTip("Exporter le preset actuel vers un fichier de votre choix")
-        self.btn_export_preset.clicked.connect(self._on_export_preset_clicked)
         bar_layout.addWidget(self.btn_export_preset)
 
         # Bouton Supprimer
         self.btn_delete_preset = QPushButton("🗑️")
         self.btn_delete_preset.setObjectName("btn_del")
+        bar_layout.addWidget(self.btn_delete_preset)
+
+        bar_layout.addStretch()
+        layout.addWidget(self.preset_bar)
+
+        return lbl_badge, lbl_cat, lbl_p
+
+    def _bind_preset_controls(self):
+        self.combo_presets.currentIndexChanged.connect(self._on_preset_changed)
+        self.btn_save_preset.setToolTip("Enregistrer les réglages actuels en tant que preset")
+        self.btn_save_preset.clicked.connect(self._on_save_preset_clicked)
+        self.btn_import_preset.setToolTip("Importer un preset depuis un fichier .json ou .ndpreset")
+        self.btn_import_preset.clicked.connect(self._on_import_preset_clicked)
+        self.btn_export_preset.setToolTip("Exporter le preset actuel vers un fichier de votre choix")
+        self.btn_export_preset.clicked.connect(self._on_export_preset_clicked)
         self.btn_delete_preset.setToolTip("Supprimer le preset utilisateur sélectionné")
         self.btn_delete_preset.clicked.connect(self._on_delete_preset_clicked)
-        bar_layout.addWidget(self.btn_delete_preset)
 
         # Aliases pour la compatibilité avec les scripts et tests
         self.btn_save = self.btn_save_preset
         self.btn_delete = self.btn_delete_preset
         self.btn_import = self.btn_import_preset
         self.btn_export = self.btn_export_preset
-
-        bar_layout.addStretch()
-        layout.addWidget(self.preset_bar)
-
-        # Éditeur du plugin
-        self.editor = plugin.create_editor(self)
-        if self.editor:
-            layout.addWidget(self.editor)
-            # Masquer tout conteneur interne de presets redondant (NovaSynth, etc.)
-            # pour n'avoir qu'une seule barre de presets claire, propre et officielle au sommet
-            if hasattr(self.editor, "preset_container"):
-                self.editor.preset_container.setVisible(False)
-            appearance_button = getattr(self.editor, "appearance_button", None)
-            if appearance_button is not None:
-                bar_layout.setContentsMargins(10, 2, 10, 2)
-                bar_layout.addWidget(appearance_button)
-                appearance_button.setMinimumHeight(29)
-                lbl_badge.setObjectName("synth_brand")
-                for label in (lbl_badge, lbl_cat, lbl_p):
-                    label.setStyleSheet("")
-                lbl_cat.setObjectName("synth_caption")
-                lbl_p.setObjectName("synth_caption")
-                for button, role, icon, label in (
-                    (self.btn_save_preset, "preset-save", "save", "Enregistrer"),
-                    (self.btn_import_preset, "preset-import", "import", "Importer…"),
-                    (self.btn_export_preset, "preset-export", "export", "Exporter…"),
-                    (self.btn_delete_preset, "delete", "delete", ""),
-                ):
-                    button.setProperty("synthArt", role)
-                    button.setProperty("synthGlyph", icon)
-                    button.setText(label)
-                    button.setMinimumHeight(29)
-                self.btn_delete_preset.setAccessibleName("Supprimer le preset")
-                self.btn_delete_preset.setProperty("synthCompact", True)
-                self.btn_delete_preset.setFixedWidth(29)
-                self.combo_presets.setMinimumWidth(195)
-                self.combo_presets.setMaximumWidth(285)
-                self.combo_presets.setMinimumHeight(28)
-                self.editor.set_preset_bar(self.preset_bar)
-            p = parent
-            while p and not hasattr(p, "_on_track_mixer_changed"):
-                p = p.parent() if hasattr(p, "parent") else None
-            if p is None:
-                p = _find_main_window(parent)
-            if p and hasattr(p, "_on_track_mixer_changed") and hasattr(self.editor, "track_mixer_changed"):
-                self.editor.track_mixer_changed.connect(p._on_track_mixer_changed)
-            if p and hasattr(p, "_on_track_selected") and hasattr(self.editor, "track_selected"):
-                self.editor.track_selected.connect(p._on_track_selected)
-            if p and hasattr(p, "_on_track_deleted") and hasattr(self.editor, "track_deleted"):
-                self.editor.track_deleted.connect(p._on_track_deleted)
-            if p and hasattr(p, "_on_master_vol_changed") and hasattr(self.editor, "master_volume_changed"):
-                self.editor.master_volume_changed.connect(lambda v: p._on_master_vol_changed(v, origin="mixer"))
-            if p and hasattr(p, "show_master_fx_rack") and hasattr(self.editor, "master_fx_requested"):
-                self.editor.master_fx_requested.connect(p.show_master_fx_rack)
-
-        # Raccourci pour basculer le clavier musical virtuel même depuis la fenêtre du plugin
-        from PySide6.QtGui import QShortcut, QKeySequence
-        self.shortcut_musical_typing = QShortcut(QKeySequence("Ctrl+K"), self)
-        self.shortcut_musical_typing.activated.connect(self._toggle_musical_typing)
-
-        # Remplir la liste des presets
-        self._populate_presets()
 
     def set_track(self, track):
         """Met à jour la référence de piste associée au plugin."""
@@ -670,10 +693,11 @@ class NativePluginDialog(QDialog):
         p_id = getattr(self.plugin, "plugin_type_id", "")
         presets = global_preset_manager.list_presets(p_id, self.plugin)
 
+        use_icons = p_id != "novadaw.drum_machine"
         for p in presets:
             p_name = p["name"]
             is_fact = p.get("is_factory", False)
-            prefix = "⚡ " if is_fact else "💾 "
+            prefix = ("⚡ " if is_fact else "💾 ") if use_icons else ""
             self.combo_presets.addItem(f"{prefix}{p_name}", {
                 "name": p_name,
                 "is_factory": is_fact,
@@ -699,6 +723,8 @@ class NativePluginDialog(QDialog):
         self.btn_delete_preset.setEnabled(bool(cur_data and not cur_data.get("is_factory", True)))
 
         self.combo_presets.blockSignals(False)
+        if not use_icons:
+            self.combo_presets.setToolTip(self.combo_presets.currentText())
 
     def _on_preset_changed(self, idx: int):
         cur_data = self.combo_presets.itemData(idx)
@@ -771,8 +797,9 @@ class NativePluginDialog(QDialog):
             "Fichiers Preset (*.json *.ndpreset);;Tous les fichiers (*.*)"
         )
         if file_path:
-            imported_name = global_preset_manager.import_preset(self.plugin, file_path)
-            if imported_name:
+            imported = global_preset_manager.import_preset(self.plugin, file_path)
+            if imported:
+                imported_name = imported["name"]
                 self._populate_presets(select_name=imported_name)
                 self._sync_editor_gui()
                 QMessageBox.information(self, "Preset Importé", f"Le preset '{imported_name}' a été importé et appliqué avec succès.")
@@ -787,11 +814,14 @@ class NativePluginDialog(QDialog):
             f"{global_preset_manager.sanitize_filename(cur_name)}.json",
             "Preset JSON (*.json);;Tous les fichiers (*.*)"
         )
-        if file_path:
-            if global_preset_manager.export_preset(self.plugin, file_path, cur_name):
-                QMessageBox.information(self, "Preset Exporté", f"Le preset a été exporté vers :\n{file_path}")
-            else:
-                QMessageBox.warning(self, "Erreur d'exportation", "Impossible d'exporter le preset vers ce fichier.")
+        if not file_path:
+            return
+        try:
+            global_preset_manager.export_preset(self.plugin, file_path)
+        except OSError as error:
+            QMessageBox.warning(self, "Erreur d'exportation", f"Impossible d'exporter le preset : {error}")
+        else:
+            QMessageBox.information(self, "Preset Exporté", f"Le preset a été exporté vers :\n{file_path}")
 
     def _on_delete_preset_clicked(self):
         cur_data = self.combo_presets.currentData()

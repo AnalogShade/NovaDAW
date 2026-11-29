@@ -440,3 +440,134 @@ def test_13_drum_gui_sample_selection_and_arrow():
 
 
 
+
+def test_14_drum_kit_photo_and_sample_menus(qapp, monkeypatch, tmp_path):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QFileDialog, QMenu
+    from plugins import base
+    from ui.plugin_dialogs import NativePluginDialog
+
+    # Centers on the photographed surfaces, clear of the separate label buttons.
+    surfaces = {
+        "kick": (571, 665), "snare": (302, 461),
+        "tom_h": (478, 300), "tom_m": (685, 299), "tom_l": (886, 537),
+        "crash": (280, 223), "ride": (967, 266),
+        "hihat_o": (128, 338), "hihat_c": (128, 374),
+    }
+    auditioned = []
+
+    def play(plugin, wave, *, widget, choke_group, fallback_player):
+        assert np.any(wave)
+        auditioned.append((widget.selected_pad.pad_id, choke_group))
+
+    monkeypatch.setattr(base, "play_plugin_audition", play)
+    dialog = NativePluginDialog(DrumMachinePlugin())
+    dialog.resize(960, 640)
+    dialog.setAttribute(Qt.WA_DontShowOnScreen)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        editor = dialog.editor
+        assert set(editor.pad_buttons) == set(surfaces)
+        assert not editor._face.isNull()
+        for pad_id, (x, y) in surfaces.items():
+            point = QPoint(round(x * editor.width() / 1536), round(y * editor.height() / 1024))
+            target = editor.childAt(point)
+            assert target is editor.drum_kit
+            QTest.mouseClick(target, Qt.LeftButton, pos=target.mapFrom(editor, point))
+            assert editor.selected_pad.pad_id == pad_id
+            assert editor.combo_pad_sample.currentData() == editor.selected_pad.sample_filename
+            QTest.mouseClick(editor.pad_buttons[pad_id].btn_arrow, Qt.LeftButton)
+            qapp.processEvents()
+            menu = qapp.activePopupWidget()
+            assert isinstance(menu, QMenu)
+            actions = menu.actions()
+            assert actions[0].text() == f"Échantillons · {editor.pad_buttons[pad_id].text()}"
+            assert sum(action.isChecked() for action in actions) == 1
+            menu.close()
+        assert auditioned == [(pad_id, int(pad_id.startswith("hihat"))) for pad_id in surfaces]
+
+        QTest.mouseClick(editor.pad_buttons["kick"].btn_arrow, Qt.LeftButton)
+        menu = qapp.activePopupWidget()
+        assert isinstance(menu, QMenu)
+        sample = next(action for action in menu.actions() if "Drum & Bass" in action.text())
+        QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(sample).center())
+        assert editor.combo_pad_sample.currentData() == "kick_dnb.wav"
+        assert auditioned[-1] == ("kick", 0)
+
+        # An external WAV with the same basename as a bundled one keeps its own selection.
+        kick = next(folder / "kick_acoustic_warm.wav" for folder in editor.plugin.get_sample_dirs()
+                    if (folder / "kick_acoustic_warm.wav").is_file())
+        external = tmp_path / "kick.wav"
+        external.write_bytes(kick.read_bytes())
+        monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(external), ""))
+        QTest.mouseClick(editor.btn_browse_sample, Qt.LeftButton)
+        assert editor.combo_pad_sample.currentData() == str(external)
+        assert editor.combo_pad_sample.currentText() == "Fichier externe (kick.wav)"
+    finally:
+        dialog.close()
+
+
+def test_15_drum_faceplate_controls_and_host_preset_actions(qapp, monkeypatch, tmp_path):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox, QStyle, QStyleOptionSlider
+    from core.preset_manager import PresetManager
+    from ui import plugin_dialogs
+
+    manager = PresetManager(base_dir=tmp_path / "presets")
+    exchange = str(tmp_path / "nova-drums.ndpreset")
+    monkeypatch.setattr(plugin_dialogs, "global_preset_manager", manager)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Kit de test", True))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (exchange, ""))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (exchange, ""))
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
+
+    plugin = DrumMachinePlugin()
+    dialog = plugin_dialogs.NativePluginDialog(plugin)
+    dialog.setAttribute(Qt.WA_DontShowOnScreen)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        editor = dialog.editor
+        assert dialog.preset_bar is editor.preset_container
+        assert dialog.preset_bar.isVisible()
+        assert not dialog.btn_delete_preset.isEnabled()
+        dialog.combo_presets.setCurrentText("Tight & Dry")
+        assert plugin.preset_name == "Tight & Dry"
+        assert editor.slider_wet.value() == 2
+
+        slider = editor.slider_master
+        option = QStyleOptionSlider()
+        slider.initStyleOption(option)
+        cap = slider.style().subControlRect(QStyle.CC_Slider, option, QStyle.SC_SliderHandle, slider).center()
+        QTest.mousePress(slider, Qt.LeftButton, pos=cap)
+        destination = QPoint(slider.width() - 8, cap.y())
+        QTest.mouseMove(slider, destination)
+        QTest.mouseRelease(slider, Qt.LeftButton, pos=destination)
+        assert plugin.master_volume > 1.1
+        assert editor.lbl_master_val.text() == f"{slider.value()}%"
+
+        QTest.mouseClick(editor.chk_reverb, Qt.LeftButton)
+        assert not plugin.reverb.enabled
+        QTest.mouseClick(editor.btn_mute, Qt.LeftButton)
+        assert editor.selected_pad.muted
+
+        dialog.btn_save_preset.click()
+        assert manager.preset_exists(plugin.plugin_type_id, "Kit de test")
+        dialog.btn_export_preset.click()
+        assert Path(exchange).is_file()
+        dialog.btn_delete_preset.click()
+        assert not manager.preset_exists(plugin.plugin_type_id, "Kit de test")
+        dialog.combo_presets.setCurrentText("Punchy Rock")
+        dialog.btn_import_preset.click()
+        assert dialog.combo_presets.currentText() == "Kit de test"
+        assert plugin.preset_name == "Kit de test"
+        assert editor.selected_pad.muted and editor.btn_mute.isChecked()
+        assert not warnings
+    finally:
+        dialog.close()
